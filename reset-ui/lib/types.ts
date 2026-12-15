@@ -1,5 +1,18 @@
 /** Shapes shared between the API routes and the page. */
 
+import type { BlockedLead, PlanItem } from './fullClear';
+
+/**
+ * RESET_FULL_CLEAR_ENABLED: what one clear will touch, table by table, counted
+ * read-only before the confirmation. Null when the switch is off or
+ * SUPABASE_DB_URL is not set (then the older per-table reset runs).
+ */
+export type FullClearPreview = {
+  items: PlanItem[];
+  blocked: BlockedLead[];
+  missingTables: string[];
+};
+
 export type LeadKind = 'employer' | 'candidate';
 
 export type LeadBlocker = {
@@ -76,6 +89,7 @@ export type LookupResult = {
   leads: LeadRow[];
   recentMessages: MessagePreview[];
   checkpointsReachable: boolean;
+  fullClear: FullClearPreview | null;
 };
 
 export type ResetRequest = {
@@ -106,4 +120,6 @@ export type ResetResult = {
   steps: ResetStep[];
   newThreadId: string | null;
   error?: string;
+  /** Full clear only: the rows as they were before the clear, table by table. */
+  backup?: { table: string; action: string; column?: string; rows: unknown[] }[];
 };

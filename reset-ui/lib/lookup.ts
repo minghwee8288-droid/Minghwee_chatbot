@@ -7,12 +7,14 @@
  */
 
 import { employerLeadBlockers } from './blockers';
-import { supabase, countForConversation } from './db';
-import { env, mayReset, gateEnabled } from './env';
+import { supabase, countForConversation, queryOn, withPostgres } from './db';
+import { preparePlan } from './fullClear';
+import { env, mayReset, gateEnabled, refusalReason } from './env';
 import { digitsOnly, normalizePhone, phoneVariants, storageKey } from './phone';
 import type {
   ContactIdentity,
   ConversationSummary,
+  FullClearPreview,
   LeadRow,
   LookupResult,
   MessagePreview,
@@ -241,14 +243,13 @@ export async function lookup(rawPhone: string): Promise<LookupResult> {
     return {
       phone,
       allowed: false,
-      blockedReason:
-        'This number is not on RESET_ALLOWED_NUMBERS, the safety list configured on the server. ' +
-        'Nothing can be cleared for it.',
+      blockedReason: refusalReason(),
       conversation: null,
       contact: { type: 'unknown', id: null, name: null, phone: null },
       leads: [],
       recentMessages: [],
       checkpointsReachable: Boolean(env.dbUrl),
+      fullClear: null,
     };
   }
 
@@ -284,6 +285,24 @@ export async function lookup(rawPhone: string): Promise<LookupResult> {
     findLeads(phone, row ? row.id : null),
   ]);
 
+  // What the full clear will touch, table by table, counted inside a READ ONLY
+  // transaction: the confirmation shows exactly this before anything is deleted.
+  let fullClear: FullClearPreview | null = null;
+  if (env.fullClear && env.dbUrl) {
+    const summary = await withPostgres((sql) =>
+      sql.begin('read only', (tx) =>
+        preparePlan(queryOn(tx), {
+          conv: row ? row.id : null,
+          thread: row?.langgraph_thread_id ?? null,
+          tenant: env.tenantId,
+          tail8: digitsOnly(phone).slice(-8),
+          newThread: 'preview',
+        }),
+      ),
+    );
+    fullClear = { items: summary.items, blocked: summary.blocked, missingTables: summary.missingTables };
+  }
+
   return {
     phone,
     allowed: true,
@@ -292,6 +311,7 @@ export async function lookup(rawPhone: string): Promise<LookupResult> {
     leads,
     recentMessages: messages,
     checkpointsReachable: Boolean(env.dbUrl),
+    fullClear,
   };
 }
 

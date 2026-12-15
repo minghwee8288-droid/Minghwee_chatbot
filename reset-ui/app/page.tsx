@@ -107,9 +107,11 @@ export default function Page() {
       // then told it had been cleared, which reads as though the first clear
       // had not worked.
       const counts = lookup.conversation?.counts;
-      const empty =
-        !counts || (counts.messages === 0 && counts.tickets === 0 && counts.handovers === 0);
-      if (empty && lookup.leads.length === 0) {
+      const empty = lookup.fullClear
+        ? // The conversation row itself is always reset, so it does not count.
+          lookup.fullClear.items.every((item) => item.table === 'wp_chat_conversations')
+        : !counts || (counts.messages === 0 && counts.tickets === 0 && counts.handovers === 0);
+      if (empty && (lookup.fullClear || lookup.leads.length === 0)) {
         setNotFound({
           title: 'Already cleared',
           body:
@@ -135,7 +137,27 @@ export default function Page() {
       // A phone number and nothing else. The conversation and every lead are
       // resolved from it on the server.
       const { data } = await post('/api/reset', { phone: pending.phone });
-      setResult(data as ResetResult);
+      const cleared = data as ResetResult;
+      // A rolled-back full clear has no failed step to list: show its error,
+      // never the "Cleared" banner.
+      if (!cleared.ok && !(cleared.steps ?? []).some((step) => step.status === 'failed')) {
+        setError(cleared.error ?? 'The clear did not complete.');
+        setPending(null);
+        return;
+      }
+      setResult(cleared);
+      // Full clear: the rows as they were, saved in this browser. The server
+      // keeps no copy (it is a Vercel function with no disk).
+      if (cleared.ok && cleared.backup?.length) {
+        const blob = new Blob([JSON.stringify({ phone: cleared.phone, clearedAt: new Date().toISOString(), tables: cleared.backup }, null, 2)], {
+          type: 'application/json',
+        });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = `reset-backup-conversation-${cleared.conversationId ?? 'none'}-${Date.now()}.json`;
+        link.click();
+        URL.revokeObjectURL(link.href);
+      }
       setPending(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));

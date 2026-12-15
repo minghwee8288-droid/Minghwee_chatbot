@@ -115,7 +115,7 @@ From the client's Vercel account:
    | `TENANT_ID` | yes | must match the chatbot's, or no lead is found |
    | `RESET_UI_PASSWORD` | no | overrides the built-in password (see below) |
    | `SUPABASE_DB_URL` | recommended | pooler URI, port 6543 — clears the bot's memory |
-   | `RESET_ALLOWED_NUMBERS` | optional | fail-closed safety list; empty = any number |
+   | `RESET_ALLOWED_NUMBERS` | **required** | the test numbers that may be cleared; empty or unset = every clear refused |
 
 5. **Deploy**, then open the URL and enter the password.
 
@@ -160,9 +160,9 @@ success. That matches the Python script, which prints the same warning and carri
   names are never taken from the request.
 - Lead blockers are **re-checked at the moment of deletion**, not trusted from the lookup.
 
-If you want the tool restricted to test numbers, set `RESET_ALLOWED_NUMBERS`. It fails
-closed the same way `BOT_ALLOWED_NUMBERS` does: a list of entirely malformed numbers
-locks everything out rather than silently allowing everyone.
+The tool works only on the numbers in `RESET_ALLOWED_NUMBERS`. Unset, empty or entirely
+malformed, it refuses every clear ("Reset is disabled: no allowed numbers configured.")
+rather than silently allowing everyone.
 
 ---
 
@@ -231,3 +231,20 @@ components/
   ConfirmDialog.tsx     the itemised confirmation
   ui.tsx                small shared pieces
 ```
+
+## Full clear (RESET_FULL_CLEAR_ENABLED, default on)
+
+Clear chat removes every row linked to the number in one transaction: the
+conversation's messages, tickets, handovers, summary and bot memory, and every
+lead on the number with its matching-engine profile and runs, case links,
+notes, activities and flags. The plan is `lib/full-clear-plan.json` (an exact
+copy of `scripts/full_clear_plan.json`). Rows shared with a case, an employer,
+an invoice or another conversation are kept and only unlinked. The confirm
+dialog lists every table and count first; a JSON backup of the deleted rows
+downloads when it finishes. Needs `SUPABASE_DB_URL`; without it, or with the
+variable set to `false`, the older reset runs.
+
+`RESET_ALLOWED_NUMBERS` is required and fails closed: unset, empty or with no
+usable number, every clear is refused with "Reset is disabled: no allowed
+numbers configured." Set it to the test numbers (the same list as the bot's
+`BOT_ALLOWED_NUMBERS`).

@@ -87,3 +87,12 @@ export async function countForConversation(
   if (error) throw new Error(`Counting ${table} failed: ${error.message}`);
   return count ?? 0;
 }
+
+/**
+ * A postgres.js connection or transaction as the plain `Query` lib/fullClear.ts
+ * runs on, so the same plan code also runs on PGlite in the self-check.
+ */
+export function queryOn(tx: postgres.Sql | postgres.TransactionSql) {
+  return async (text: string, params: unknown[]) =>
+    (await tx.unsafe(text, params as any[])) as unknown as Record<string, any>[];
+}

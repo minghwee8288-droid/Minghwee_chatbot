@@ -4,6 +4,18 @@
     python scripts/reset_conversation.py +917970027379 --keep-history
     python scripts/reset_conversation.py +917970027379 --wipe-lead
 
+FULL CLEAR (RESET_FULL_CLEAR_ENABLED, default on; set it to false for the older
+reset below, exactly as before): every row linked to the number, deleted children
+first in ONE transaction -- the conversation's messages, tickets, handovers,
+summary and checkpoint, AND every lead on the number with its whole subtree
+(matching-engine profiles and runs, case links, notes, activities, flags...).
+See scripts/full_clear_plan.json. A row shared with something else is kept and
+only unlinked; a lead another conversation holds is left in place. Without
+--yes it only prints what it would do. A JSON backup of every touched row is
+written to --backup-dir (default ../Minghwee_backups/resets, outside the repo).
+Needs SUPABASE_DB_URL. Refuses a number not in BOT_ALLOWED_NUMBERS unless
+--allow-any-number.
+
 By default this is a full clean slate for ONE conversation: its stored messages,
 tickets and handovers are deleted, bot_status goes back to 'bot_active', the
 identity fields are cleared and a fresh LangGraph thread is started.
@@ -50,7 +62,10 @@ TEST NUMBERS ONLY — this deletes rows the WhatsApp portal also owns.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -59,7 +74,15 @@ from app.config import settings  # noqa: E402
 from app.db.supabase import db  # noqa: E402
 from app.services import conversation as conversation_service  # noqa: E402
 from app.services import lead as lead_service  # noqa: E402
-from app.utils import normalize_phone  # noqa: E402
+from app.utils import digits_only, normalize_phone  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import full_clear  # noqa: E402
+
+# RESET_FULL_CLEAR_ENABLED, default on. 'false' runs the older per-table reset
+# below, unchanged.
+FULL_CLEAR = os.environ.get("RESET_FULL_CLEAR_ENABLED", "true").strip().lower() != "false"
+DEFAULT_BACKUP_DIR = Path(__file__).resolve().parents[2] / "Minghwee_backups" / "resets"
 
 # Deleted child-first: cb_handovers and cb_tickets reference the conversation,
 # and cb_handovers rows point at a ticket. wp_chat_messages last — nothing
@@ -148,6 +171,53 @@ async def _wipe_candidate_lead(phone: str) -> None:
     print(f"  cleared leads_candidate ({lead.get('lead_number')} — {lead.get('full_name')})")
 
 
+def _backup_dir() -> Path:
+    for arg in sys.argv:
+        if arg.startswith("--backup-dir="):
+            return Path(arg.split("=", 1)[1])
+    return DEFAULT_BACKUP_DIR
+
+
+def _full_clear(phone: str, conversation: dict | None, *, apply: bool, backup_dir: Path) -> None:
+    """Preview, or run, the full clear in one transaction. Prints table + count only."""
+    import psycopg
+
+    cid = conversation["id"] if conversation else None
+    ctx = {
+        "conv": cid,
+        "thread": (conversation or {}).get("langgraph_thread_id"),
+        "tenant": settings.tenant_id,
+        "tail8": digits_only(phone)[-8:],
+        "new_thread": conversation_service.new_thread_id(cid) if cid is not None else None,
+    }
+    with psycopg.connect(settings.supabase_db_url) as conn:
+        with conn.cursor() as cur:
+            if not apply:
+                conn.execute("SET TRANSACTION READ ONLY")
+                plan = full_clear.prepare(cur, ctx)
+                conn.rollback()
+            else:
+                with conn.transaction():
+                    plan = full_clear.run(cur, ctx)
+    verb = "cleared" if apply else "would clear"
+    print(f"conversation {cid if cid is not None else '(none)'}: {verb}")
+    for item in plan["items"]:
+        how = "deleted" if item["action"] == "delete" else (
+            f"unlinked {item['column']} (shared, row kept)" if item["action"] == "unlink" else "updated")
+        print(f"  {item['table']:<30} {item['count']:>6}  {how}")
+    for b in plan["blocked"]:
+        print(f"  lead {b['id']} left in place: {b['reason']}")
+    if not apply:
+        print("Nothing changed. Run again with --yes to clear.")
+        return
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out = backup_dir / f"reset-backup-conversation-{cid if cid is not None else 'none'}-{stamp}.json"
+    out.write_text(json.dumps({"cleared_at": stamp, "tables": plan["backup"]}, default=str, indent=1), encoding="utf-8")
+    print(f"  backup: {out}")
+    print("  -> bot_status='bot_active', fresh thread. Send another message to test.")
+
+
 async def main() -> None:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     keep_history = "--keep-history" in sys.argv or "--keep-tickets" in sys.argv
@@ -157,6 +227,23 @@ async def main() -> None:
         return
 
     phone = normalize_phone(args[0])
+
+    # Test numbers only: the number must be on BOT_ALLOWED_NUMBERS (fails closed
+    # when the gate is off), unless the operator says otherwise in so many words.
+    if "--allow-any-number" not in sys.argv and not (
+        settings.gate_enabled and phone in settings.allowed_numbers
+    ):
+        print("Refused: this number is not in BOT_ALLOWED_NUMBERS. Pass --allow-any-number to override.")
+        return
+
+    if FULL_CLEAR and not keep_history:
+        if not settings.supabase_db_url:
+            print("Full clear needs SUPABASE_DB_URL; set RESET_FULL_CLEAR_ENABLED=false for the older reset.")
+            return
+        conversation = await conversation_service.get_by_phone(phone)
+        _full_clear(phone, conversation, apply="--yes" in sys.argv, backup_dir=_backup_dir())
+        return
+
     conversation = await conversation_service.get_by_phone(phone)
     if not conversation:
         print(f"No conversation for {phone}")

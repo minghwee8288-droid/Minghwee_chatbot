@@ -206,6 +206,9 @@ reset-ui/            Next.js "clear a conversation" page (separate deliverable, 
                      Vercel project). Standalone: imports nothing from app/, calls no
                      chatbot endpoint, talks to Supabase directly with the service-role
                      key from its own serverless functions. See reset-ui/README.md.
+                     Full clear (RESET_FULL_CLEAR_ENABLED, 2026-12-15): lib/fullClear.ts runs
+                     lib/full-clear-plan.json (= scripts/full_clear_plan.json) in one
+                     transaction; needs SUPABASE_DB_URL, else the older reset runs.
 kb-admin/            Next.js knowledge-base tool (Documents, Rows, Rules, Test a
                      question; Phase 2: edit Q&A entries; Phase 3 scope A: add a new
                      Q&A entry; scope B: upload, review, impact-check, publish,
@@ -770,6 +773,7 @@ because the lead is opened early and the ticket is created much later.
 | A spouse the client says they do not have is never named | `info_collector.denies_a_spouse` in `household_follow_up` and after the collector's reply (`HOUSEHOLD_NEGATION_FIX_ENABLED`) | "don't have wife", "no husband", "I'm single", "living alone with my kids": no spouse in the household line, and a reply naming one is replaced by the field's question. "my wife and I both work" is unchanged. |
 | A job seeker's run of files gets one reply | `info_collector.jobseeker_file_burst` from `graph._classify` + `state.jobseeker_media_at` (`JOBSEEKER_DOCS_REQUEST_ENABLED`) | With her registration ticket open, a file with no text is answered as before; further caption-less files within 30 minutes get no reply and no ticket note. Anyone else's media is unchanged. |
 | A job seeker is asked for her documents just before her closing message | `info_collector.JOBSEEKER_DOCS_REQUEST` -> `lead_replies` -> `webhook._process_locked` (`JOBSEEKER_DOCS_REQUEST_ENABLED`) | Fixed text vetted at import, sent as its own message before the reply; translated via `complaint_triage._in_her_language` when she is not writing English. PENDING THOMAS APPROVAL. |
+| Clear chat removes everything linked to the number, or nothing | `scripts/full_clear_plan.json` (+ its copy `reset-ui/lib/full-clear-plan.json`), run by `reset-ui/lib/fullClear.ts` and `scripts/full_clear.py` (`RESET_FULL_CLEAR_ENABLED`) | 2026-12-15: Clear chat failed on `employer_match_profile_lead_id_fkey`; the chat went, the lead and its matching data stayed. `leads` has 16 inbound FKs on production, all NO ACTION. One transaction, children first, scoped to the conversation, the leads matched on the last 8 digits (as `lead.find_by_phone`) and the old thread. A row also owned by a case, an employer, an invoice trail or another conversation is kept and its link set to NULL (nullable columns only); invoices and payments are never deleted. A lead held by a NOT NULL link to another conversation (lead flag, lead parties) is left whole and listed. The confirm screen shows table + count from the same plan, read-only; a JSON backup of every touched row is downloaded (UI) or written outside the repo (script). `selfcheck_reset_ui.py` runs it on PGlite with production's FKs, replays the Python twin, and checks the production FK list is covered. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1227,6 +1231,11 @@ Easy to get wrong:
   `CALL_CONTEXT_POLL_MINUTES` (5), `CALL_CONTEXT_MAX_WAIT_HOURS` (24, given up on with no transcript),
   `CALL_CONTEXT_LOOKBACK_HOURS` (48: how far back a run looks, so switching on does not read every old call).
   Only numbers `BOT_ALLOWED_NUMBERS` lets the bot talk to are analysed.
+- `RESET_FULL_CLEAR_ENABLED` (default **true**; reset-ui on Vercel and `scripts/reset_conversation.py`,
+  read from the environment) - Clear chat clears every row linked to the number in one transaction.
+  `false` restores the older per-table reset exactly. reset-ui needs `SUPABASE_DB_URL` for it (without it the
+  older reset runs). reset-ui's `RESET_ALLOWED_NUMBERS` is required: unset or empty refuses every clear. The script now refuses a number not in `BOT_ALLOWED_NUMBERS` unless `--allow-any-number`,
+  and with the switch on only previews until `--yes`.
 - `STARTUP_RECOVERY_SCAN` (default **false**) — answer, once at startup, messages a crash
   left unanswered (`app/services/recovery.py`). Before switching on: apply
   `scripts/sql/recovery_001_claims.sql`, confirm `WHAPI_SENDER_PHONE` is right (the scan
@@ -2150,6 +2159,16 @@ Ordered by what will hurt first.
     its thank-you line are PENDING THOMAS APPROVAL. A P4 answered and then closed with "no" or
     "thanks" raises no ticket, so she is not asked her name there: there is nowhere to save it.
 
+58. **reset-ui is disabled until `RESET_ALLOWED_NUMBERS` is set on Vercel (2026-12-15).** The guard fails closed:
+    empty, missing or with no usable number, every clear is refused with "Reset is disabled: no allowed numbers
+    configured." (`env.resetEnabled`). Before the push, set it on the reset-ui Vercel project to the same list as
+    `BOT_ALLOWED_NUMBERS`, or Clear chat stops working for everyone. Also confirm
+    `SUPABASE_DB_URL` is set there, or Clear chat keeps the older reset and still fails on a lead with matching
+    data. The portal's own per-conversation tables (`wp_chat_contact_*`, `household_members`,
+    `organisation_people`, `person_numbers`, `group_members`, `inactivity_flags`, `conversation_reads`,
+    `employer_link_alerts`) are not cleared: the bot does not read them and the conversation row is kept.
+    Master records (`employers`, `candidates`, `placements`, `cases`) are not either: `purge_test_contact.py`.
+
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
 arrives. Gathered here so they are asked in one conversation instead of rediscovered one
@@ -2393,7 +2412,8 @@ python scripts/unsilence_conversation.py --list       # stood-down threads the b
 python scripts/unsilence_conversation.py +6591234567  # put the bot back, thread KEPT
 
 # DESTRUCTIVE — test numbers only
-python scripts/reset_conversation.py +6591234567
+python scripts/reset_conversation.py +6591234567          # full clear: prints the plan only
+python scripts/reset_conversation.py +6591234567 --yes    # ...and runs it, backup to ../Minghwee_backups/resets
 python scripts/purge_test_contact.py +6591234567         # show what holds the number
 python scripts/purge_test_contact.py +6591234567 --yes   # ...and delete it
 ```
@@ -2599,6 +2619,22 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-15** - **Clear chat clears everything linked to the number, in one transaction**
+  (`RESET_FULL_CLEAR_ENABLED`, default on). It failed on `employer_match_profile_lead_id_fkey`: the chat was
+  cleared, the lead and its matching data stayed, so old context leaked into the next test. Mapped read-only from
+  production's pg_catalog: 16 FKs into `leads` (all NO ACTION; the old blocker list knew 3), the matching-engine
+  chain (`employer_match_profile` -> `employer_match_requirements`, `match_runs` -> `match_results`,
+  `match_ai_search`, `match_run_ai_output`), case requirement links, and `wp_chat_video_calls.reminder_message_id`,
+  which would have blocked deleting messages. One plan (`scripts/full_clear_plan.json`, 45 steps) run by both
+  reset-ui and the script; section 5 has the rules. Also cleared now: `wp_chat_summaries` for the conversation.
+  The confirm screen lists table + count; a JSON backup of the touched rows downloads after the clear. The script
+  refuses numbers outside `BOT_ALLOWED_NUMBERS` and previews until `--yes`. reset-ui's `RESET_ALLOWED_NUMBERS` now
+  fails closed: unset or empty refuses every clear ("Reset is disabled: no allowed numbers configured."); it used to
+  allow any number. The failing case, previewed read-only:
+  1 lead, 1 match profile, 2 runs with 164 results, 1 case requirement, 1 lead flag, 1 summary; nothing shared,
+  nothing blocked. `selfcheck_reset_ui.py` 45 (was 17), PGlite with production's FKs; 8 faults injected, 8 red
+  (one first green: the fault changed nothing). `selfcheck_golive` 410. No production write. Section 9.58.
 
 - **2026-11-19** - **A helper's name in the complaint flow, only after safety**
   (`COMPLAINT_ASK_NAME_ENABLED`, default true). The flow never asked her name, so the ticket had

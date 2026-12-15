@@ -62,6 +62,9 @@ export function ConfirmDialog({
           </p>
         </div>
 
+        {lookup.fullClear ? (
+          <FullClearList preview={lookup.fullClear} />
+        ) : (
         <div className="space-y-5 px-8 py-6">
           <p className="text-base leading-relaxed text-slate-700">
             Are you sure you want to clear the conversation for this contact and lead?{' '}
@@ -162,6 +165,7 @@ export function ConfirmDialog({
             </p>
           ) : null}
         </div>
+        )}
 
         <div className="flex flex-col-reverse gap-3 border-t border-slate-200 bg-slate-50 px-8 py-5 sm:flex-row sm:justify-end">
           <button
@@ -182,6 +186,66 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * RESET_FULL_CLEAR_ENABLED: exactly what the clear will do, table by table,
+ * counted read-only a moment ago. A shared row is kept and only unlinked;
+ * a lead another conversation still holds is left with the reason.
+ */
+function FullClearList({ preview }: { preview: NonNullable<LookupResult['fullClear']> }) {
+  const deleted = preview.items.filter((i) => i.action === 'delete');
+  const unlinked = preview.items.filter((i) => i.action === 'unlink');
+  const updated = preview.items.filter((i) => i.action === 'update');
+  const row = (label: string, count: number, key: string) => (
+    <li key={key} className="flex justify-between gap-4 text-sm text-slate-800">
+      <code className="text-xs">{label}</code>
+      <span className="font-bold">{count}</span>
+    </li>
+  );
+  return (
+    <div className="space-y-5 px-8 py-6">
+      <p className="text-base leading-relaxed text-slate-700">
+        Everything linked to this number is cleared in one step: either all of it or none of it.{' '}
+        <span className="font-bold text-danger">This cannot be undone.</span> A backup of the
+        deleted rows downloads when it finishes.
+      </p>
+      <div>
+        <p className="text-xs font-bold uppercase tracking-widest text-slate-500">Deleted</p>
+        <ul className="mt-2 space-y-1">
+          {deleted.length ? deleted.map((i, n) => row(i.table, i.count, `d${n}`)) : (
+            <li className="text-sm text-slate-500">Nothing left to delete.</li>
+          )}
+        </ul>
+      </div>
+      {updated.length ? (
+        <div>
+          <p className="text-xs font-bold uppercase tracking-widest text-slate-500">Reset, row kept</p>
+          <ul className="mt-2 space-y-1">{updated.map((i, n) => row(i.table, i.count, `u${n}`))}</ul>
+        </div>
+      ) : null}
+      {unlinked.length ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
+          <p className="text-xs font-bold uppercase tracking-widest text-amber-900">
+            Shared with something else: kept, only the link to this number removed
+          </p>
+          <ul className="mt-2 space-y-1">
+            {unlinked.map((i, n) => row(`${i.table}.${i.column}`, i.count, `l${n}`))}
+          </ul>
+        </div>
+      ) : null}
+      {preview.blocked.length ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+          <p className="font-bold">Left in place</p>
+          <ul className="mt-2 space-y-1 text-xs">
+            {preview.blocked.map((b) => (
+              <li key={b.id}>Lead {b.id.slice(0, 8)}: {b.reason}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }

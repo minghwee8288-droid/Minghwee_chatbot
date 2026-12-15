@@ -48,6 +48,11 @@ export const env = {
   // replaced without a code change.
   password: process.env.RESET_UI_PASSWORD || DEFAULT_PASSWORD,
   allowedNumbersRaw: process.env.RESET_ALLOWED_NUMBERS ?? '',
+  // RESET_FULL_CLEAR_ENABLED (default on): clear every row linked to the
+  // number in one transaction (lib/fullClear.ts). 'false' restores the older
+  // per-table reset exactly. Needs SUPABASE_DB_URL; without it the older reset
+  // runs, as before.
+  fullClear: (process.env.RESET_FULL_CLEAR_ENABLED ?? 'true').trim().toLowerCase() !== 'false',
 };
 
 /** Required for the app to do anything at all. */
@@ -89,13 +94,30 @@ export function allowedNumbers(): Set<string> {
 /**
  * Whether this number may be reset at all.
  *
- * With RESET_ALLOWED_NUMBERS unset the tool works on any number, which is
- * what the client asked for. Set it and the tool becomes test-numbers-only,
- * the same protection `BOT_ALLOWED_NUMBERS` gives the bot.
+ * Only a number on RESET_ALLOWED_NUMBERS. Unset or empty refuses everything
+ * (it used to allow any number) -- the same list as BOT_ALLOWED_NUMBERS.
  */
 export function mayReset(phone: string): boolean {
-  if (!gateEnabled()) return true;
+  if (!resetEnabled()) return false;
   return allowedNumbers().has(normalizePhone(phone));
+}
+
+/**
+ * FAIL CLOSED (2026-12-15): with RESET_ALLOWED_NUMBERS empty, missing, or
+ * holding no usable number, every clear is refused. A full clear deletes a
+ * number's leads and matching data, so "no list" must never mean "any number".
+ */
+export function resetEnabled(): boolean {
+  return gateEnabled() && allowedNumbers().size > 0;
+}
+
+export const RESET_DISABLED_MESSAGE = 'Reset is disabled: no allowed numbers configured.';
+
+/** Why this number is refused, in the words the page shows. */
+export function refusalReason(): string {
+  return resetEnabled()
+    ? 'This number is not on RESET_ALLOWED_NUMBERS, the safety list configured on the server.'
+    : RESET_DISABLED_MESSAGE;
 }
 
 export function envReport(): EnvReport {

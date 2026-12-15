@@ -45,10 +45,11 @@
 
 import { randomBytes } from 'node:crypto';
 import { employerLeadBlockers } from './blockers';
-import { supabase, withPostgres, countForConversation } from './db';
-import { env, mayReset } from './env';
+import { supabase, withPostgres, countForConversation, queryOn } from './db';
+import { env, mayReset, refusalReason } from './env';
+import { runPlan, type PlanItem } from './fullClear';
 import { findConversation, findLeads } from './lookup';
-import { normalizePhone } from './phone';
+import { digitsOnly, normalizePhone } from './phone';
 import type { ResetRequest, ResetResult, ResetStep } from './types';
 
 /**
@@ -199,6 +200,79 @@ async function deleteLead(
   return { label, status: 'done', detail: `deleted ${name} from ${table}` };
 }
 
+/** One line per table touched, for the result and the self-check. */
+function describe(item: PlanItem): ResetStep {
+  const what =
+    item.action === 'delete'
+      ? `deleted ${item.count} row(s)`
+      : item.action === 'unlink'
+        ? `${item.count} shared row(s) kept, ${item.column} set to NULL`
+        : `updated ${item.count} row(s)`;
+  return { label: item.table, status: 'done', detail: what };
+}
+
+/**
+ * RESET_FULL_CLEAR_ENABLED: every row linked to the number, children first,
+ * in ONE transaction (lib/fullClear.ts). Any error rolls the whole clear back,
+ * so a failure leaves the number exactly as it was.
+ */
+async function fullReset(phone: string): Promise<ResetResult> {
+  const conversation = await findConversation(phone);
+  const cid: number | null = conversation ? conversation.id : null;
+  const threadId = cid !== null ? newThreadId(cid) : null;
+
+  let result;
+  try {
+    result = await withPostgres((sql) =>
+      sql.begin((tx) =>
+        runPlan(queryOn(tx), {
+          conv: cid,
+          thread: conversation?.langgraph_thread_id ?? null,
+          tenant: env.tenantId,
+          tail8: digitsOnly(phone).slice(-8),
+          newThread: threadId,
+        }),
+      ),
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      phone,
+      conversationId: cid,
+      steps: [],
+      newThreadId: null,
+      error:
+        'The clear failed and was rolled back, so nothing was deleted: ' +
+        (error instanceof Error ? error.message : String(error)),
+    };
+  }
+
+  if (!conversation && result.items.length === 0 && result.blocked.length === 0) {
+    return {
+      ok: false,
+      phone,
+      conversationId: null,
+      steps: [],
+      newThreadId: null,
+      error: `Nothing found for ${phone} -- no conversation and no lead. Check the number.`,
+    };
+  }
+
+  const steps: ResetStep[] = result.items.map(describe);
+  for (const lead of result.blocked) {
+    // Left in place, not failed: everything else was cleared.
+    steps.push({ label: 'Lead left in place', status: 'skipped', detail: `${lead.id}: ${lead.reason}` });
+  }
+  return {
+    ok: true,
+    phone,
+    conversationId: cid,
+    steps,
+    newThreadId: threadId,
+    backup: result.backup,
+  };
+}
+
 export async function reset(request: ResetRequest): Promise<ResetResult> {
   const phone = normalizePhone(request.phone);
   const steps: ResetStep[] = [];
@@ -210,9 +284,14 @@ export async function reset(request: ResetRequest): Promise<ResetResult> {
       conversationId: null,
       steps,
       newThreadId: null,
-      error:
-        'This number is not on RESET_ALLOWED_NUMBERS, the safety list configured on the server.',
+      error: refusalReason(),
     };
+  }
+
+  // The full clear needs one Postgres transaction; without SUPABASE_DB_URL, or
+  // with the switch off, the per-table reset below runs exactly as before.
+  if (env.fullClear && env.dbUrl && !request.keepHistory) {
+    return fullReset(phone);
   }
 
   const conversation = await findConversation(phone);
