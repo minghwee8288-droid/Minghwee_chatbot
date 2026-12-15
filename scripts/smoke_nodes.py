@@ -32,6 +32,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import no_network  # noqa: E402,F401 - first: this suite cannot reach production
+from app.graph.names import NAME_GUARD_ENABLED as _NAME_GUARD  # noqa: E402 - Dec 2026 FIX 6
 
 # Step 2c: what a renewal turn retrieves before the extraction (no fee row),
 # what the briefing search returns, and a briefing quoting the fee.
@@ -1248,7 +1249,8 @@ CASES = [
       "completed_topics": {"home_leave": {"ticket_number": "CB-2026-0027", "status": "resolved"}},
       "_stub_reply": "I'll check the latest update with our team.",
       "_forbid_reply": "update",
-      "_expect_reply": "VD",
+      # Dec 2026 FIX 6 (NAME_GUARD): never a name from our records in a greeting.
+      "_expect_reply": "Hi, good to hear from you" if _NAME_GUARD else "VD",
       "_expect_state": {"needs_handover": False}}),
     ("response_generator", "what the client told us about a helper is in front of the model",
      {"intent": "general_question", "service_type": "renewal", "contact_type": "employer",
@@ -1915,7 +1917,9 @@ CASES = [
      {"intent": "greeting", "service_type": None, "incoming_text": "Hello",
       "customer_name": "Vaidik", "record_name": "Ratna Choukade",
       "contact_type": "employer", "history_text": "",
-      "_expect_prompt": "Ratna Choukade"}),
+      # Dec 2026 FIX 6: reversed - a record name is never in the prompt.
+      **({"_forbid_prompt": "Ratna Choukade"} if _NAME_GUARD
+         else {"_expect_prompt": "Ratna Choukade"})}),
     ("response_generator", "...and even then the profile label is not offered",
      {"intent": "greeting", "service_type": None, "incoming_text": "Hello",
       "customer_name": "Vaidik", "record_name": "Ratna Choukade",
@@ -1932,7 +1936,7 @@ CASES = [
       "contact_type": "employer",
       "history_text": "Client: i want insurance\nYou: Thanks, passed on.",
       "_stub_reply": "[[NEEDS_HUMAN]]",
-      "_expect_reply": "Hi Ratna, good to hear from you",
+      "_expect_reply": "Hi, good to hear from you" if _NAME_GUARD else "Hi Ratna, good to hear from you",
       "_forbid_reply": "go ahead"}),
     ("response_generator", "...and is not introduced to Claire a second time",
      {"intent": "greeting", "service_type": None, "incoming_text": "Hi",
@@ -2772,7 +2776,8 @@ CASES = [
       "history_text": "Client: How much is the cost\nYou: Our agent will confirm it.",
       "blocked_topics": {"direct_hiring": {"ticket_id": 1,
                                            "ticket_number": "CB-2026-0018"}},
-      "_expect_reply": "Hi Geraldine, good to hear from you"}),
+      "_expect_reply": ("Hi, good to hear from you" if _NAME_GUARD
+                        else "Hi Geraldine, good to hear from you")}),
     ("blocked_topic_responder", "...and is not told something is with a live agent",
      {"intent": "direct_hiring", "service_type": "direct_hiring",
       "incoming_text": "Hi \U0001f44b", "record_name": "Geraldine",
@@ -4156,7 +4161,15 @@ async def _step6c_checks() -> list[tuple[str, bool]]:
     out = []
     _EXTRACTION = {"full_name": "VD"}
     got = await _run_info_collector(named("new_hiring"))
-    if ico.INTRO_V2_ENABLED:
+    if ico.INTAKE_MSG_V2_ENABLED:
+        # Dec 2026 FIX 7: Thomas's intake - "Thanks VD." and the help-type
+        # question; one at a time is chosen, nothing is offered.
+        out.append(("6c: the offer is in the reply that thanks them for their name",
+                    (got.get("reply") or "") == f"Thanks VD. {ico.INTAKE_HELP_QUESTION}"
+                    and ico.QUESTION_STYLE_OFFER_TEXT not in (got.get("reply") or "")
+                    and got.get("question_style") == "one"
+                    and (got.get("last_question") or {}).get("key") == "requirement"))
+    elif ico.INTRO_V2_ENABLED:
         # 15 Nov change 1: the same turn carries Claire's line and the next
         # question; one at a time is chosen, nothing is offered.
         out.append(("6c: the offer is in the reply that thanks them for their name",

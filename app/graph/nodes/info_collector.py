@@ -79,7 +79,10 @@ from app.graph.prompts.templates import (
     FEE_NOT_HELD_FOR_NATIONALITY_NOTE,
     HANDOVER_CLOSER_INSTRUCTION,
 )
-from app.graph.state import RESET_KEY, ConversationState, effective_contact_type
+from app.graph.state import CLEAR_KEY, RESET_KEY, ConversationState, effective_contact_type
+from app.graph import corrections as _corrections
+from app.graph import names as _names
+from app.graph import send_back as _send_back
 from app.graph.language import mainly_non_english, reply_language
 from app.services import lead as lead_service
 from app.services import ticket as ticket_service
@@ -192,6 +195,10 @@ def name_in_reply(state: dict) -> str | None:
     if len(text) != 1:
         return None
     name = _NAME_LEAD_IN.sub("", text[0].strip()).strip(" .!")
+    if _names.NAME_GUARD_ENABLED:
+        # FIX 6: "I'm not Lucas" lost "I'm" to the lead-in and "not Lucas" was
+        # taken as a name ("Thanks not."). A name must be one.
+        return _names.valid_client_name(name) if _looks_like_a_person(name) else None
     return name if _looks_like_a_person(name) else None
 
 
@@ -208,7 +215,10 @@ def name_given_earlier(history_text: str) -> str | None:
             if answer.startswith("Client:"):
                 name = _NAME_LEAD_IN.sub("", answer[7:].strip()).strip(" .!")
                 if _looks_like_a_person(name):
-                    found = name
+                    if _names.NAME_GUARD_ENABLED:
+                        found = _names.valid_client_name(name) or found
+                    else:
+                        found = name
                 break
     return found
 
@@ -1253,7 +1263,9 @@ def _known_fields(
     # means by "if the name is in the database". Absent for a number we have
     # never matched, which is exactly when the flow must ask.
     record_name = str(state.get("record_name") or "").strip()
-    if record_name:
+    # Dec 2026 FIX 6 (NAME_GUARD): only a name given in THIS conversation - never
+    # one from a record, a lead, a case, a placement or the WhatsApp profile.
+    if record_name and not _names.NAME_GUARD_ENABLED:
         known["full_name"] = record_name[:300]
 
     # Thomas, 2026-10-15: a helper is not asked "Is this the best number to
@@ -1376,6 +1388,11 @@ def _known_fields(
     for column, field_key in _LEAD_FIELD_SOURCES:
         if field_key == "helper_name" and not is_candidate_lead:
             continue
+        # FIX 6: "Lucas" was lead L-2026-0001's full_name, written by the bot
+        # from an earlier test chat on the same number. A lead's name is never
+        # the client's name in this conversation.
+        if _names.NAME_GUARD_ENABLED and column == "full_name":
+            continue
         value = str(lead.get(column) or "").strip()
         # 'not provided' is what the collector records for a field the client
         # would not answer. Reusing it would make the refusal permanent.
@@ -1408,7 +1425,7 @@ def _with_push_name(
     # ticket.NAME_FROM_RECORD_ONLY: a passport renewal asks for the name unless
     # our own records hold it, because the push name is a profile label and this
     # flow is collecting the name that goes on paperwork.
-    if service_type in ticket_service.NAME_FROM_RECORD_ONLY:
+    if service_type in ticket_service.NAME_FROM_RECORD_ONLY or _names.NAME_GUARD_ENABLED:
         return known
     push_name = str(state.get("customer_name") or "").strip()
     if not known.get("full_name") and _looks_like_a_person(push_name):
@@ -2484,6 +2501,97 @@ def intro_v2_line(service_type: str, first_name: str, from_records: bool) -> str
     return INTRO_V2_LINE.format(opener=opener, purpose=purpose)
 
 
+# Dec 2026 FIX 7 (INTAKE_MSG_V2_ENABLED): Thomas's intake message, approved.
+# New hire: the greeting introduces Claire, then the name, then "Thanks <Name>.
+# What would you mainly need help with...", then - after that answer - the
+# message below, whose last sentence follows what they need. It replaces the
+# intro line and the empathy line for new hire; a one-sentence empathy line is
+# kept only when they shared something personal, and never assumes. Other
+# services: the same structure with their purpose (PENDING THOMAS APPROVAL).
+INTAKE_HELP_QUESTION = (
+    "What would you mainly need help with — childcare, eldercare, general housework "
+    "and cooking, or a combination?"
+)
+INTAKE_MESSAGE = (
+    "Thanks for sharing, {name}.{empathy} To match you accurately, I'd like to understand your "
+    "household and requirements a little better. This helps us recommend helpers who suit your "
+    "family from the start, so you save time later.\n\n"
+    "I'll ask one question at a time, and there are no wrong answers. If you'd rather answer "
+    "everything in one go, just let me know and I'll send you the full list of questions.\n\n"
+    "Since you need help with {need}, could you start by telling me {question}?"
+)
+# PENDING THOMAS APPROVAL: the same structure for the other services.
+INTAKE_OTHER_MESSAGE = (
+    "Thanks, {name}. To {purpose}, I'd like to ask you a few quick questions.\n\n"
+    "I'll ask one question at a time, and there are no wrong answers. If you'd rather answer "
+    "everything in one go, just let me know and I'll send you the full list of questions.\n\n"
+    "{question}"
+)
+# The first question, said as the end of "could you start by telling me ...?"
+_INTAKE_FIRST_QUESTION = {
+    "children_detail": "how many children you have and how old they are",
+    "elderly_detail": "who needs care, and their age, how mobile they are and any medical conditions",
+    "household": "how many people live in your household, and whether they are adults, elderly "
+                 "parents and/or children",
+}
+_PERSONAL_DETAIL = re.compile(
+    r"\b(?:my|our)\s+(?:mother|mom|mum|father|dad|parents?|grand\w+|wife|husband|son|daughter|"
+    r"kids?|children|baby|twins?|in-?laws?)\b|\b(?:stroke|dementia|alzheimer\w*|bedridden|"
+    r"wheelchair|surgery|cancer|sick|ill|illness|passed\s+away|newborn|pregnan\w*|disab\w+|"
+    r"hospital\w*|operation|single\s+(?:mum|mom|parent|father|dad))\b",
+    re.IGNORECASE,
+)
+
+
+def intake_need(requirement: Any, message: str) -> str:
+    """What they need help with, in plain words: 'childcare and housework'."""
+    text = f"{requirement or ''} {message or ''}".lower()
+    parts = []
+    if re.search(r"child|kid|baby|infant|toddler", text):
+        parts.append("childcare")
+    if re.search(r"elder|parent|grand|old\s+(?:folk|people)|senior", text):
+        parts.append("eldercare")
+    if re.search(r"house|clean|chore|cook|laundry", text):
+        parts.append("housework and cooking" if "cook" in text else "housework")
+    if not parts:
+        words = " ".join(str(requirement or message or "").split()).strip(" .!")
+        return words[:1].lower() + words[1:] if words else "this"
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def intake_first_question(field: ticket_service.Field) -> str:
+    said = _INTAKE_FIRST_QUESTION.get(field.key)
+    if said:
+        return said
+    question = (field.question or field.label).strip().rstrip("?").strip()
+    question = re.sub(r"^(?:may\s+i\s+know|could\s+you\s+tell\s+me)\s+", "", question, flags=re.I)
+    return question[:1].lower() + question[1:]
+
+
+async def intake_empathy(message: str, first_name: str) -> str:
+    """One short sentence reflecting a personal detail they shared, or ''."""
+    if not _PERSONAL_DETAIL.search(message or ""):
+        return ""
+    try:
+        line = await complete(
+            "You write ONE short, warm sentence (under 20 words) that reflects only what the "
+            "client said about their own situation. No question. Never assume anything they "
+            "did not say: no divorce, separation, death, illness, spouse or being alone unless "
+            "those are their own words. Never write \"I understand\". Reply with the sentence only.",
+            f"The client ({first_name}) wrote: {message}",
+            temperature=0.3,
+            max_tokens=60,
+        )
+    except Exception:  # noqa: BLE001 - the message stands without it
+        logger.exception("Intake empathy line failed - leaving it out")
+        return ""
+    line = " ".join((line or "").split()).strip().strip('"')
+    if (not line or "?" in line or len(line) > 160 or line.count(".") > 1
+            or empathy_ack_assumes(line + " So I can", message)):
+        return ""
+    return line if line.endswith((".", "!")) else line + "."
+
+
 # Thomas's review, 15 Nov 2026 (change 2). The reply after an employer's answer
 # to "What would you mainly need help with" opens "Thanks <name>.", then ONE
 # sentence reflecting only what they said, then the next question with a short
@@ -2746,6 +2854,23 @@ def transfer_case_from_words(state: dict, service_type: str | None,
     return f"no - she is {where}, not in Singapore"
 
 
+# Dec 2026 FIX 3: a second ask that came out word for word the same as the
+# first is said with a short apology in front. PENDING THOMAS APPROVAL.
+_SORRY_UNCLEAR = "Sorry if that wasn't clear."
+
+
+def _same_question(reply: str, previous: str | None) -> bool:
+    def core(text: str | None) -> str:
+        found = re.findall(r"[^.!?\n]*\?", text or "")
+        return " ".join((found[-1] if found else text or "").lower().split())
+    return bool(previous) and core(reply) == core(previous)
+
+
+# Thomas's testing, 29 Nov - 15 Dec 2026 (app/config.py). False = before.
+ALL_AT_ONCE_FIX_ENABLED = settings.all_at_once_fix_enabled
+INTAKE_MSG_V2_ENABLED = settings.intake_msg_v2_enabled
+
+
 # Item 12 (2026-10-16): "Perfect — what email address should we use for
 # updates?". The lead-in reads as a form ticking a box; it is taken off.
 NO_PERFECT_LEAD_IN = True
@@ -2846,6 +2971,11 @@ def names_from_list_reply(state: dict, extracted: dict, previous: dict) -> dict[
         name = re.sub(r"^(?:her|his)\s+name\s+is\s+|^(?:she|he)\s+is\s+", "", name,
                       flags=re.IGNORECASE)
         if _looks_like_a_person(name) and len(name.split()) <= 3:
+            if _names.NAME_GUARD_ENABLED:
+                tidy = _names.valid_client_name(name)
+                if tidy and not (key == "helper_name" and _names.is_helper_descriptor(tidy)):
+                    found[key] = tidy[:300]
+                continue
             found[key] = name[:300]
     return found
 
@@ -4715,11 +4845,17 @@ def known_helpers_for(state: ConversationState, service_type: str | None) -> lis
     if service_type not in HELPER_CONFIRM_SERVICES:
         return []
     helpers = [h for h in (state.get("known_helpers") or []) if str(h.get("helper_name") or "").strip()]
+    # Dec 2026 FIX 2: "Another Helper" filed as a name was offered back as one -
+    # "Is this replacement for Another Helper, or for another helper?".
+    if _send_back.SEND_BACK_INTENT_ENABLED:
+        helpers = [h for h in helpers if not _names.is_helper_descriptor(h.get("helper_name"))]
     if REMEMBER_NAMED_HELPERS:
         held = {h["helper_name"].strip().lower() for h in helpers}
         # helpers_named is written after a turn; on the turn that switches,
         # the name is still in the old collection, so it is read there too.
         for name in [*(state.get("helpers_named") or []), *helpers_named_in(state, {})]:
+            if _send_back.SEND_BACK_INTENT_ENABLED and _names.is_helper_descriptor(name):
+                continue
             if str(name or "").strip() and name.strip().lower() not in held:
                 helpers.append({"helper_name": name.strip()})
                 held.add(name.strip().lower())
@@ -5018,10 +5154,89 @@ def _undelivered_question(state: ConversationState, switched: bool) -> str | Non
 
 async def info_collector(state: ConversationState) -> dict[str, Any]:
     result = await _info_collector(state)
+    written = result.get("reply")
     named = helpers_named_in(state, result)
     if named:
         result["helpers_named"] = named
+    # Dec 2026 FIX 3: a question asked twice with no answer that fits is not
+    # asked a third time - it is offered to the team and the flow moves on.
+    pending = (state.get("last_question") or {}).get("key") if isinstance(
+        state.get("last_question"), dict) else None
+    passed = bool(
+        _corrections.CORRECTION_GUARD_ENABLED and pending
+        and int((state.get("asked_field_counts") or {}).get(pending, 0) or 0) >= 2
+        and (result.get("collected_info") or {}).get(pending) == UNANSWERED
+        and not str((state.get("collected_info") or {}).get(pending) or "").strip()
+        and not (result.get("collected_info") or {}).get(RESET_KEY)
+    )
+    if passed and (result.get("reply") or "").strip():
+        result["reply"] = f"{_corrections.PASS_TO_TEAM} {result['reply'].lstrip()}"
+    # Dec 2026 FIX 2: sending her home - fixed wording, the KB's own process.
+    if _send_back.SEND_BACK_INTENT_ENABLED and result.get("collected_service") == _send_back.SEND_BACK:
+        result["reply"] = await _send_back_reply(state, result, passed)
+    # Dec 2026 FIX 1: the household question goes out in Thomas's words, not
+    # the model's paraphrase of them (live: "...your household, including
+    # adults, elderly parents and children?"). First ask only - a second ask
+    # may rephrase (FIX 3) - and never over the "Besides your..." follow-up.
+    result["reply"] = household_in_approved_words(state, result)
+    # The delivery check reads last_question.text against the transcript, so
+    # it must hold what was actually sent - a rewritten opening otherwise reads
+    # as "never sent" next turn and the ask is uncounted (found 2026-12-15: the
+    # send-back name question went out three times because of it).
+    last = result.get("last_question")
+    if (result.get("reply") != written and isinstance(last, dict)
+            and (_corrections.CORRECTION_GUARD_ENABLED or _send_back.SEND_BACK_INTENT_ENABLED)):
+        result["last_question"] = {**last, "text": result.get("reply") or ""}
     return result
+
+
+_HOUSEHOLD_ASK = re.compile(r"[^.?!\n]*\bhousehold\b[^.?!\n]*\?")
+
+
+def household_in_approved_words(state: ConversationState, result: dict[str, Any]) -> str:
+    """The reply with its household question in the approved wording."""
+    reply = result.get("reply") or ""
+    last = result.get("last_question") if isinstance(result.get("last_question"), dict) else {}
+    if (not ticket_service.HOUSEHOLD_Q_V2_ENABLED or last.get("key") != "household"
+            or last.get("lines") or not reply or ticket_service.HOUSEHOLD_QUESTION in reply
+            or re.search(r"\bbesides\b", reply, re.I)
+            or int((state.get("asked_field_counts") or {}).get("household", 0) or 0) >= 1):
+        return reply
+    matches = list(_HOUSEHOLD_ASK.finditer(reply))
+    if not matches:
+        return reply
+    m = matches[-1]
+    return (reply[:m.start()].rstrip() + " " + ticket_service.HOUSEHOLD_QUESTION + reply[m.end():]).strip()
+
+
+async def _send_back_reply(state: ConversationState, result: dict[str, Any], passed: Any) -> str:
+    """The reply on a send-back turn: acknowledged and the knowledge base's
+    process on the first, then the essentials one at a time, then one
+    closing line (the reference is added after it by handover_executor)."""
+    if result.get("info_complete"):
+        return _send_back.CLOSING
+    key = (result.get("last_question") or {}).get("key") if isinstance(
+        result.get("last_question"), dict) else None
+    field = next((f for f in ticket_service.fields_for(_send_back.SEND_BACK) if f.key == key), None)
+    question = field.question if field else (result.get("reply") or "")
+    collected = {**(state.get("collected_info") or {}), **(result.get("collected_info") or {})}
+    who = _send_back.who(collected.get("helper_name"))
+    first_turn = state.get("collected_service") != _send_back.SEND_BACK
+    lead = ""
+    if passed:
+        lead = _corrections.PASS_TO_TEAM
+    elif first_turn:
+        lead = _send_back.OPENING.format(who=who)
+        process = await _send_back.process_record()
+        if process:
+            lead += f" {_send_back.PROCESS_LEAD} {process}"
+    elif _send_back.request_kind(state.get("incoming_text") or "") in {"send_back", "no_new"}:
+        restated = _send_back.RESTATED.format(who=who)
+        # Said once already in our last line: not the same sentence twice.
+        lead = "Understood." if restated in (last_bot_line(state.get("history_text") or "") or "") else restated
+    else:
+        lead = "Got it."
+    return f"{lead}\n\n{question}" if lead and len(lead) > 12 else f"{lead} {question}".strip()
 
 
 async def _info_collector(state: ConversationState) -> dict[str, Any]:
@@ -5262,6 +5477,22 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             ", ".join(sorted(known)),
         )
 
+    # Dec 2026 FIX 6: what the extractor filed as the client's name must be a
+    # name ("Thanks, elderly." / "Thanks about." from "about my refund").
+    if _names.NAME_GUARD_ENABLED:
+        given = str(extracted.get("full_name") or "").strip()
+        if given and given != UNANSWERED:
+            tidy = _names.valid_client_name(given)
+            if tidy is None:
+                logger.info("Conversation %s: %r is not a name - not filed as one",
+                            state.get("conversation_id"), given[:40])
+                extracted = {k: v for k, v in extracted.items() if k != "full_name"}
+            elif tidy != given:
+                extracted = {**extracted, "full_name": tidy}
+    # Dec 2026 FIX 2: "another helper" is not a helper's name.
+    if _send_back.SEND_BACK_INTENT_ENABLED and _names.is_helper_descriptor(extracted.get("helper_name")):
+        extracted = {k: v for k, v in extracted.items() if k != "helper_name"}
+
     extracted = {**known, **extracted}
     # A value a call replaced is still in the chat history, and the extractor would
     # read it straight back. Only this message can change it now.
@@ -5450,8 +5681,18 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
     # A question, a short reply (it may be an answer the extractor missed) and our
     # own re-asks keep their paths.
     last_q = state.get("last_question") if isinstance(state.get("last_question"), dict) else {}
+    # Dec 2026 FIX 8: "all at once" is not an answer that failed - it is the
+    # client asking for the list. The pending question keeps its ask and goes
+    # on the list (it was "How many bedrooms and bathrooms...", dropped as
+    # asked-out, then missing from the list one turn later).
+    switching_to_all = ALL_AT_ONCE_FIX_ENABLED and (
+        switches_to_all(state.get("question_style") or "", state.get("incoming_text") or "")
+        or (state.get("question_style") == "offered"
+            and chosen_style(state.get("incoming_text") or "") == "all")
+    )
     not_an_answer = (
         NO_QUESTION_TWICE
+        and not switching_to_all
         and not switched
         and bool(pending_key)
         and state.get("question_style") != "all"
@@ -5484,7 +5725,27 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             field.key == pair_partner
             and asked.get(field.key, 0) <= min(field.max_asks, MAX_ASKS_PER_FIELD)
         )
+        and not (
+            switching_to_all
+            and field.key in (pending_key, pair_partner)
+            and asked.get(field.key, 0) <= min(field.max_asks, MAX_ASKS_PER_FIELD)
+        )
     }
+    # Dec 2026 FIX 3: never the same question three times. Asked twice and
+    # still not answered, it goes to the team instead of a third ask.
+    third_ask = {
+        field.key: UNANSWERED
+        for field in ticket_service.missing_fields(service_type, collected)
+        if _corrections.CORRECTION_GUARD_ENABLED
+        and field.key == pending_key
+        and int(asked.get(field.key, 0) or 0) >= 2
+        and field.key not in exhausted
+        and not switching_to_all
+    }
+    if third_ask:
+        logger.info("Conversation %s: '%s' asked twice already - passing it to the team, "
+                    "not asking a third time", state.get("conversation_id"), pending_key)
+        exhausted = {**exhausted, **third_ask}
     if side_question and pending_key in {
         f.key for f in ticket_service.missing_fields(service_type, collected)
     }:
@@ -5849,7 +6110,9 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
     # `answer_first` below - reading a local before it is assigned is exactly
     # the 2026-09-04 failure that silenced the bot on every single turn, and
     # smoke_nodes.py caught this one the same way.
-    client_asked = bool(_ASKS_SOMETHING.search(state.get("incoming_text") or ""))
+    # FIX 8: "can you send all the questions at once" asks for the list, not
+    # for an answer - the list goes out on this turn, not one question first.
+    client_asked = bool(_ASKS_SOMETHING.search(state.get("incoming_text") or "")) and not switching_to_all
     # Batch E item 4: on the turn the collection completes, a question does not
     # cost the client the closing summary - it is answered first, then the
     # briefing (the ticket is raised on this turn, so there is no later one).
@@ -6456,6 +6719,37 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
         and client_name
         and client_name != UNANSWERED
     )
+    # Dec 2026 FIX 7: the new-hire answer to "What would you mainly need help
+    # with" gets Thomas's message, then the first question that fits it.
+    if (INTAKE_MSG_V2_ENABLED and service_type == "new_hiring" and missing and plain_turn
+            and style != "all" and asked.get("requirement")
+            and str(extracted.get("requirement") or "").strip() not in ("", UNANSWERED)
+            and not str(previous.get("requirement") or "").strip()):
+        first_name = (client_name.split()[0] if client_name and client_name != UNANSWERED else "")
+        next_field = missing[0]
+        empathy = await intake_empathy(state.get("incoming_text") or "", first_name)
+        reply = INTAKE_MESSAGE.format(
+            name=first_name or "", empathy=f" {empathy}" if empathy else "",
+            need=intake_need(collected.get("requirement"), state.get("incoming_text") or ""),
+            question=intake_first_question(next_field),
+        ).replace("Thanks for sharing, .", "Thanks for sharing.")
+        counts[next_field.key] = 1
+        logger.info("Conversation %s: the intake message, then '%s'",
+                    state.get("conversation_id"), next_field.key)
+        return {
+            **lead_fields,
+            "collected_info": carry,
+            "service_type": service_type,
+            "collected_service": service_type,
+            "asked_field_counts": counts,
+            "missing_field_keys": [field.key for field in missing],
+            "info_complete": False,
+            "reply": reply,
+            "last_question": {"key": next_field.key, "text": reply, "partner": None},
+            "question_style": style or "one",
+            "needs_handover": bool(state.get("needs_handover")),
+        }
+
     # The reply that thanks them for their name: the name became known on this
     # turn (record_name_note) - or, for a name from our records, which is known
     # before Claire has spoken, the turn after her first question.
@@ -6495,6 +6789,41 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
         and not mainly_non_english(state.get("incoming_text") or "")
     ):
         first_name = client_name.split()[0]
+        if INTAKE_MSG_V2_ENABLED:
+            # Dec 2026 FIX 7: no intro line. New hire asks what help they need
+            # in Thomas's words; the other services get the same structure.
+            next_field = missing[0]
+            if service_type == "new_hiring" and next_field.key == "requirement":
+                reply = f"Thanks {first_name}. {INTAKE_HELP_QUESTION}"
+            elif service_type == "new_hiring":
+                reply = INTAKE_MESSAGE.format(
+                    name=first_name, empathy="",
+                    need=intake_need(collected.get("requirement"), state.get("incoming_text") or ""),
+                    question=intake_first_question(next_field))
+            else:
+                if next_field.key == "household":
+                    follow = household_follow_up(state, missing)
+                    if follow:
+                        next_field = dataclasses.replace(next_field, question=follow)
+                purpose = INTRO_V2_PURPOSE.get(service_type) or INTRO_V2_PURPOSE["new_hiring"]
+                reply = INTAKE_OTHER_MESSAGE.format(name=first_name, purpose=purpose,
+                                                    question=next_field.question)
+            counts[next_field.key] = 1
+            logger.info("Conversation %s: intake line, then '%s' for %s",
+                        state.get("conversation_id"), next_field.key, service_type)
+            return {
+                **lead_fields,
+                "collected_info": carry,
+                "service_type": service_type,
+                "collected_service": service_type,
+                "asked_field_counts": counts,
+                "missing_field_keys": [field.key for field in missing],
+                "info_complete": False,
+                "reply": reply,
+                "last_question": {"key": next_field.key, "text": reply, "partner": None},
+                "question_style": "one",
+                "needs_handover": bool(state.get("needs_handover")),
+            }
         if INTRO_V2_ENABLED:
             # Change 1: Claire's line, then the next question in the same message.
             # The question as the fallback would ask it (its own written text, a
@@ -6612,6 +6941,13 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             closed_note = closed_note.replace(
                 "ask only the question below.", "ask only the two details below, together."
             )
+        # Dec 2026 FIX 3: asked once already and the answer did not fit - the
+        # second ask is put differently (and the third never happens).
+        second_ask = bool(
+            _corrections.CORRECTION_GUARD_ENABLED
+            and next_field.key == pending_key
+            and int(asked.get(next_field.key, 0) or 0) == 1
+        )
         # A helper we know they have is CONFIRMED, not asked for - on the first
         # ask only. If they say it is someone else, the second ask is the
         # field's own plain question.
@@ -6650,6 +6986,7 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             + workload_note
             + requirement_note
             + closed_note
+            + (_corrections.REPHRASE_NOTE if second_ask else "")
             + follow_up_notes.get(next_field.key, "")
             + (rest_day_note or (
                 REST_DAY_RULE_NOTE.format(rule=rest_day_rule) if rest_day_rule else ""
@@ -6728,6 +7065,8 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
                 and _ASKS_NATIONALITY.search(reply or "")):
             reply = next_field.question
         reply = without_perfect_lead_in(reply)
+        if second_ask and _same_question(reply, previous):
+            reply = f"{_SORRY_UNCLEAR} {reply}"
         if empathy_due:
             # Change 2: "Thanks <name>." first; the fixed fallback when the
             # model failed, assumed something, or said "I understand".
@@ -6797,6 +7136,40 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
                 else []
             ),
         }
+
+    # Dec 2026 FIX 8 (ALL_AT_ONCE_FIX): before the closing summary of an
+    # all-at-once collection, every required field. One that went unanswered
+    # after being asked only once (a reply to the list that skipped it) is asked
+    # once more, all together in one message; then the collection closes either
+    # way. Never a third ask: a field asked twice already is left as it is.
+    if (ALL_AT_ONCE_FIX_ENABLED and style == "all"
+            and "final_check" not in (state.get("flagged_once") or [])):
+        lacking = [
+            f for f in ticket_service.applicable_fields(service_type, collected)
+            if not f.optional and str(collected.get(f.key) or "").strip() == UNANSWERED
+            and int(asked.get(f.key, 0) or 0) <= 1
+        ]
+        if lacking:
+            reply = (lacking[0].question if len(lacking) == 1
+                     else all_questions_message(lacking, collected, first=False)[0])
+            logger.info("Conversation %s: before the summary, asking once more for %s",
+                        state.get("conversation_id"), ", ".join(f.key for f in lacking))
+            keys = [f.key for f in lacking]
+            return {
+                **lead_fields,
+                "collected_info": {**{k: v for k, v in carry.items() if k not in keys},
+                                   CLEAR_KEY: keys},
+                "service_type": service_type,
+                "collected_service": service_type,
+                "asked_field_counts": {**counts, **{k: 1 for k in keys}},
+                "missing_field_keys": keys,
+                "info_complete": False,
+                "reply": reply,
+                "last_question": {"key": keys[0], "text": reply,
+                                  "lines": [[k] for k in keys] if len(keys) > 1 else None},
+                "needs_handover": bool(state.get("needs_handover")),
+                "flagged_once": ["final_check"],
+            }
 
     # A service that asks nothing at all (direct hiring, a supplier offering a
     # helper) has not "got everything it needs" — it never wanted anything. Told

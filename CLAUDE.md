@@ -90,6 +90,14 @@ app/
                      request gets one fixed reply and is never asked about
                      (CALL_REQUEST_DIRECT, 2026-10-29); read by intent_classifier +
                      action_clarifier
+    names.py         what may be used as the client's name, "I'm not X", "who am I?"
+                     (NAME_GUARD_ENABLED, 2026-12-15)
+    send_back.py     sending a helper home without a replacement: detection and the
+                     fixed wording, the KB's own process row (SEND_BACK_INTENT_ENABLED)
+    staff.py         "talk to Shirley": the reply, the reason, no intake
+                     (SPEAK_TO_STAFF_ENABLED)
+    corrections.py   "I don't need X" drops X; the third ask goes to the team
+                     (CORRECTION_GUARD_ENABLED)
     llm.py           OpenRouter via langchain_openai; complete() / complete_json()
     checkpointer.py  rewrites LangGraph SQL to cb_-prefixed tables
     nodes/           intent_classifier, rag_retriever, response_generator,
@@ -286,6 +294,9 @@ breaks duplicate suppression, the debouncer and agent detection.
 ```
 START -> intent_classifier
   suppress_reply ................................. END
+  end_turn (a fixed reply the classifier wrote:
+    name denial, "who am I?", send-back question,
+    correction) .................................. END
   a helper's complaint (complaint_step) .......... complaint_triage -> END
   clarify_action / action_answer ................. action_clarifier
                                                    (question -> END; answer or call request ->
@@ -328,7 +339,8 @@ State lives in a LangGraph Postgres checkpointer on `cb_checkpoint*` tables, key
 The complaint assessment runs beside the classifier inside the `intent_classifier` node
 (`_classify_with_prefetch`); when it takes the turn, the classifier's call is cancelled.
 
-`_TURN_RESET` (graph.py) blanks 22 per-turn fields each invocation (`lead_replies`, the
+`_TURN_RESET` (graph.py) blanks 24 per-turn fields each invocation (`end_turn` and
+`apology_prefix` added 2026-12-15; `lead_replies`, the
 messages sent BEFORE the reply, added 2026-11-19). `ticket_id` is in
 that list; `created_lead_id` deliberately is **not** — it must survive across turns
 because the lead is opened early and the ticket is created much later.
@@ -774,6 +786,16 @@ because the lead is opened early and the ticket is created much later.
 | A job seeker's run of files gets one reply | `info_collector.jobseeker_file_burst` from `graph._classify` + `state.jobseeker_media_at` (`JOBSEEKER_DOCS_REQUEST_ENABLED`) | With her registration ticket open, a file with no text is answered as before; further caption-less files within 30 minutes get no reply and no ticket note. Anyone else's media is unchanged. |
 | A job seeker is asked for her documents just before her closing message | `info_collector.JOBSEEKER_DOCS_REQUEST` -> `lead_replies` -> `webhook._process_locked` (`JOBSEEKER_DOCS_REQUEST_ENABLED`) | Fixed text vetted at import, sent as its own message before the reply; translated via `complaint_triage._in_her_language` when she is not writing English. PENDING THOMAS APPROVAL. |
 | Clear chat removes everything linked to the number, or nothing | `scripts/full_clear_plan.json` (+ its copy `reset-ui/lib/full-clear-plan.json`), run by `reset-ui/lib/fullClear.ts` and `scripts/full_clear.py` (`RESET_FULL_CLEAR_ENABLED`) | 2026-12-15: Clear chat failed on `employer_match_profile_lead_id_fkey`; the chat went, the lead and its matching data stayed. `leads` has 16 inbound FKs on production, all NO ACTION. One transaction, children first, scoped to the conversation, the leads matched on the last 8 digits (as `lead.find_by_phone`) and the old thread. A row also owned by a case, an employer, an invoice trail or another conversation is kept and its link set to NULL (nullable columns only); invoices and payments are never deleted. A lead held by a NOT NULL link to another conversation (lead flag, lead parties) is left whole and listed. The confirm screen shows table + count from the same plan, read-only; a JSON backup of every touched row is downloaded (UI) or written outside the repo (script). `selfcheck_reset_ui.py` runs it on PGlite with production's FKs, replays the Python twin, and checks the production FK list is covered. |
+| The household question is asked in Thomas's words | `ticket.HOUSEHOLD_QUESTION` + `info_collector.household_in_approved_words` (`HOUSEHOLD_Q_V2_ENABLED`) | One by one and in the list. On a first ask the model's paraphrase (live: "...including adults, elderly parents and children?") is replaced by the sentence; a second ask may rephrase, and the "Besides your..." follow-up is left alone. |
+| Sending a helper home is its own request, never a replacement intake | `send_back.request_kind` + `intent_classifier._after_the_model` + `SERVICE_FIELDS["send_back"]` (`SEND_BACK_INTENT_ENABLED`) | Thomas's test, 29 Nov: "send back my helper" ran the replacement intake (how long, reason, start date). Now: the KB's own process row quoted (none: left out), then name, helper's name, last day, one ticket filed `replacement` with `topic_key` send_back. Unclear -> "Would you like a replacement helper, or just to send her home?" once. "I don't need a new helper" in a new-hire enquiry is not sending anyone home. |
+| No option list shows the same option twice | `guards.without_duplicate_options` in `run_turn` + `names.is_helper_descriptor` | "Is this replacement for Another Helper, or for another helper?": helper_name had been filed as the descriptor "another helper" and offered back as a known helper. Descriptors are never filed or offered; the guard dedupes any list. |
+| "I don't need X" drops X; a question is never asked three times | `corrections.dropped_by` + `state.dropped_services` + `info_collector` third-ask rule (`CORRECTION_GUARD_ENABLED`) | Apologise once, then follow the request or "What can I help you with?". The second ask is rephrased; the third goes to the team ("No problem, I'll pass that one to our team...") and the next question follows. Naming the service again brings it back. |
+| "Talk to Shirley" is a handover, never an intake or a helper's name | `staff.staff_requested` + `action_clarifier` kinds `staff` / `staff_reason` (`SPEAK_TO_STAFF_ENABLED`) | Thomas, 29 Nov: "I need to talk to Shirley" got "Our team has completed your direct hire processing, Thomas" (a resolved ticket, read as a status question). Now one ticket with `captured_info.requested_staff`, the reason saved on it next turn, the reference once, assignment unchanged. A completed case never starts an intake for a message not about it. |
+| Claire introduces herself once a day | `guards.without_repeat_intro` in `run_turn` + webhook `claire_intro_hours` (`INTRO_ONCE_ENABLED`) | "Hi, I'm Claire..." then "Thanks lucas. I'm Claire, Ming Hwee's AI assistant..." (24 Nov). Within 24 h of her introduction the sentence is removed from later lines, unless the client asks who she is. |
+| The client's name comes only from this WhatsApp conversation | `names.valid_client_name` + `intent_classifier._name_question` + `lead.clear_bot_written_name` (`NAME_GUARD_ENABLED`) | Thomas's number was greeted "Lucas" (a lead the bot wrote in an earlier test) and "Thanks not" ("I'm not Lucas"). Lead, case, placement and profile names are never used; not/no/yes/ok/elderly/sure, service words and verbs are not names; names are capitalised. "I'm not X" apologises, removes X (from a bot-written lead too, set to the fallback name since `full_name` is NOT NULL) and asks; "do you know who I am?" is answered honestly. |
+| New hire asks the help type, then Thomas's intake message | `info_collector.INTAKE_HELP_QUESTION` / `INTAKE_MESSAGE` / `intake_first_question` (`INTAKE_MSG_V2_ENABLED`) | Replaces the 15 Nov intro and empathy lines for new hire; the last sentence adapts to childcare, eldercare or housework. One empathy sentence only for a personal detail the client gave. Other services: the same structure, PENDING THOMAS APPROVAL. |
+| "All at once" sends every missing question, the pending one included | `info_collector` (`switching_to_all`, the final check) (`ALL_AT_ONCE_FIX_ENABLED`) | The bedrooms/bathrooms question (paired with the home question, max_asks 1) was counted out the turn the client asked for the list, and "all at once" itself read as a non-answer. Before the closing summary a required field still missing is asked once. |
+| `last_question.text` is what was sent | `info_collector.info_collector` (wrapper) | A rewritten opening (send-back wording, the pass-to-team prefix) made the next turn read the question as never sent and uncount it, so the send-back name question went out three times. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1185,6 +1207,12 @@ Easy to get wrong:
   `SPECIAL_REQUIREMENTS_Q_ENABLED`, `ASK_CONTACT_PREFERENCE`,
   `JOBSEEKER_DOCS_REQUEST_ENABLED`, `HOUSEHOLD_NEGATION_FIX_ENABLED` (`app/config.py`; unset
   = the defaults above, so no `.env` change is needed; a change needs `docker compose up -d`).
+  Thomas's testing of 29 Nov - 15 Dec (built 2026-12-15), settings read from env at import,
+  each default true and `false` restoring the earlier behaviour exactly (verified: all eight off
+  = the baseline replays and all 265 smoke states byte for byte): `HOUSEHOLD_Q_V2_ENABLED`,
+  `SEND_BACK_INTENT_ENABLED` (also the duplicate-options guard), `CORRECTION_GUARD_ENABLED`,
+  `SPEAK_TO_STAFF_ENABLED`, `INTRO_ONCE_ENABLED`, `NAME_GUARD_ENABLED`,
+  `INTAKE_MSG_V2_ENABLED`, `ALL_AT_ONCE_FIX_ENABLED`. Unset = on; no `.env` change needed.
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2169,6 +2197,17 @@ Ordered by what will hurt first.
     `employer_link_alerts`) are not cleared: the bot does not read them and the conversation row is kept.
     Master records (`employers`, `candidates`, `placements`, `cases`) are not either: `purge_test_contact.py`.
 
+59. **Thomas's testing of 29 Nov - 15 Dec: still open (2026-12-15).** (a) PENDING THOMAS
+    APPROVAL: the send-back wording, the corrections wording, the staff "noted" line, the
+    name-denial and who-am-I lines other than his own, and the intake message for every
+    service but new hire (prompt.md, last section). (b) Send-back still asks the client's own
+    name, by the standing rule that every employer intake does (FIX 2 lists only the helper's
+    name and last day; FIX 6 and section 5 require the client's). (c) Conversation 1687's number
+    still has bot-written lead L-2026-0002 ("greta") from the send-back test; no case or
+    placement, so `purge_test_contact.py` is not needed for it. Thomas's own number now holds
+    no lead, employer, candidate or ticket. (d) Live-model check: the model paraphrases a
+    field's question; only the household question is pinned to its wording.
+
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
 arrives. Gathered here so they are asked in one conversation instead of rediscovered one
@@ -2620,6 +2659,34 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 
 Append here, newest first. One entry per behavioural change.
 
+- **2026-12-15** - **Nine issues from Thomas's testing (29 Nov - 15 Dec), each behind its own
+  switch.** Root causes, read-only from production (no number printed):
+  - "Lucas" was lead L-2026-0001, written by the bot from a 24 Nov direct-hire test on his
+    number and read back as the name (since deleted).
+  - "Jane" was the helper named in a send-back test on another number, offered back from its
+    tickets.
+  - "Our team has completed your direct hire processing, Thomas" was a resolved direct-hire
+    ticket answering "I need to talk to Shirley" as a status question, with "Thomas" taken
+    from our staff's own lines.
+  - "Thanks not" came from `_NAME_LEAD_IN` stripping "I'm" and leaving "not Lucas".
+  - "Another Helper, or for another helper" was a descriptor filed as a helper's name.
+  - The bedrooms question was counted out the turn the list was asked for.
+  - Thomas's written feedback (29 Nov, 2 Dec) is in the group chat; the screenshot
+    conversations had been cleared.
+
+  Fixes in section 5; wording in prompt.md's last section. Verified offline:
+  - 22 replays through the real webhook and graph: all eight switches off = baseline exactly.
+    On, only the listed changes differ.
+  - 265 smoke states: off = baseline; on, 17 change, each traced to a fix.
+  - `selfcheck_golive` 412 -> 453 (`scenario_dec2026`, tests 1-9); every other suite the same.
+  - Nine faults injected, nine red. The FIX 8 fault was green first: the check had the pending
+    question asked once, not the paired one counted out.
+  - Live-model run (real model; fake database and KB; Whapi never called; all hosts but
+    OpenRouter refused) found the household paraphrase, now pinned.
+  - Found while testing and fixed: `last_question.text` held the pre-rewrite reply, so the
+    next turn uncounted the ask.
+
+  No production writes.
 - **2026-12-15** - **Clear chat clears everything linked to the number, in one transaction**
   (`RESET_FULL_CLEAR_ENABLED`, default on). It failed on `employer_match_profile_lead_id_fkey`: the chat was
   cleared, the lead and its matching data stayed, so old context leaked into the next test. Mapped read-only from

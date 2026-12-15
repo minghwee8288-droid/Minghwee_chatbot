@@ -38,6 +38,7 @@ if _kbr.enabled():
 else:
     print("[rules] RULES_FROM_DB=false - checking the code defaults")
 import app.services.lead as _lead
+import app.graph.names as _names
 from app.graph.guards import quotes_hiring_package_cost as q
 import app.graph.guards as _guards
 from app.graph.guards import (
@@ -968,12 +969,14 @@ rows = [
       {"incoming_text": "pingpong\nshe is from filipino\n20 dec for 2 weeks\nregular leave",
        "last_question": {"key": "helper_name",
                          "lines": [["helper_name"], ["nationality"], ["leave_dates"], ["leave_reason"]]}},
-      {}, {}), {"helper_name": "pingpong"}),
+      {}, {}), {"helper_name": "Pingpong" if _names.NAME_GUARD_ENABLED else "pingpong"}),
  ("3. a typo of 'myself' before a name is not part of the name",
   [ico.name_in_reply({"history_text": "You: May I know your name?",
                       "incoming_text": t_}) for t_ in
    ("my vd growwstacks", "mysef kareena", "my self kareena", "my nam is Ana")],
-  ["vd growwstacks", "kareena", "kareena", "Ana"]),
+  # Dec 2026 FIX 6: a name is capitalised ("lucas" -> "Lucas").
+  (["Vd Growwstacks", "Kareena", "Kareena", "Ana"] if _names.NAME_GUARD_ENABLED
+   else ["vd growwstacks", "kareena", "kareena", "Ana"])),
  ("4. 'on go' / 'one go' / 'in one go' mean all at once",
   [ico.chosen_style(m) for m in ("on go", "one go", "in one go", "one by one")],
   ["all", "all", "all", "one"]),
@@ -1731,11 +1734,13 @@ rows = [
   []),
  # The other half, which is the 2026-09-09 warmth fix and must not regress: a
  # client whose name we DO hold is greeted by it.
+ # Dec 2026 FIX 6 (NAME_GUARD): reversed - "Lucas" was a name from our
+ # records, from an earlier chat. Only a name given in this conversation.
  ("a name we hold IS in the prompt",
   "Ratna Choukade" in _sys._contact_block(
       {"contact_type": "employer", "customer_name": "Vaidik",
        "record_name": "Ratna Choukade"}),
-  True),
+  not _names.NAME_GUARD_ENABLED),
  ("...and it is the record name, never the profile label, that gets used",
   "Vaidik" in _sys._contact_block(
       {"contact_type": "employer", "customer_name": "Vaidik",
@@ -2243,7 +2248,7 @@ rows = [
  ("a greeting is greeted back, never told to go ahead",
   ("go ahead" in rg.greeting_back("Ratna Choukade").lower(),
    rg.greeting_back("Ratna Choukade").lower().startswith("hi ratna")),
-  (False, True)),
+  (False, not _names.NAME_GUARD_ENABLED)),
  # The name is the one from our FILE. The WhatsApp profile label is not a name
  # (2026-09-17), and this string bypasses the model, so nothing else can catch
  # it here.
@@ -2477,7 +2482,8 @@ rows = [
                     "passport_renewal").get("full_name"), None),
  ("a client on our file is greeted, not asked",
   ico._known_fields({"customer_name": "Vaidik", "record_name": "Vaidik Dubey"},
-                    "passport_renewal").get("full_name"), "Vaidik Dubey"),
+                    "passport_renewal").get("full_name"),
+  None if _names.NAME_GUARD_ENABLED else "Vaidik Dubey"),
  # Was "every other flow still uses the push name", asserting Vaidik.
  # new_hiring was the last flow that did, and on 2026-09-16 the agency
  # asked for it to stop, so the control is now the same both ways.
@@ -2486,7 +2492,8 @@ rows = [
                     "new_hiring").get("full_name"), None),
  ("...and greets a client whose name is on our file",
   ico._known_fields({"customer_name": "Vaidik", "record_name": "Vaidik Dubey"},
-                    "new_hiring").get("full_name"), "Vaidik Dubey"),
+                    "new_hiring").get("full_name"),
+  None if _names.NAME_GUARD_ENABLED else "Vaidik Dubey"),
  # --- the same, for the other two flows that never asked, 2026-09-09 ---
  # Agency, testing a work permit renewal: "the chatbot is asking directly
  # name of helper, not saying that before, may I know your name". It was not
@@ -2573,7 +2580,8 @@ rows = [
   None),
  ("and a client on our file is greeted on a home leave",
   ico._known_fields({"customer_name": "Vaidik", "record_name": "Vaidik Dubey"},
-                    "home_leave").get("full_name"), "Vaidik Dubey"),
+                    "home_leave").get("full_name"),
+  None if _names.NAME_GUARD_ENABLED else "Vaidik Dubey"),
  # Every employer flow, checked as a set rather than one at a time, so a new
  # one cannot be added without the field. lead.py's copy deliberately, not
  # ticket_creator.py's - the two disagree and the ticket_creator copy is dead
@@ -4331,6 +4339,9 @@ rows = [
   sorted(k for k in t.SERVICE_FIELDS
          if k in _lead.EMPLOYER_LEAD_SERVICES
          and k not in ("fee_enquiry", "salary_enquiry")
+         # Dec 2026: send_back explains itself on its OPENING turn, in fixed
+         # words with the knowledge base's own process (app/graph/send_back.py).
+         and k != "send_back"
          and k not in t.BRIEFING_AFTER
          and not ico.briefs_on_this_turn(k, {"f": 1})),
   # EMPTY since 2026-09-18, and it took two instructions on the same day to
@@ -4434,9 +4445,9 @@ rows = [
  ("every field that asks when is covered, on every service",
   sorted({f.key for fs in t.SERVICE_FIELDS.values() for f in fs
           if ico._ASKS_WHEN.search(f.question)}),
-  ["availability", "helper_availability", "last_contact", "leave_dates",
-   "passport_expiry", "permit_expiry", "policy_expiry", "start_timeline",
-   "timeline"]),
+  sorted(["availability", "helper_availability", "last_contact", "leave_dates",
+          "passport_expiry", "permit_expiry", "policy_expiry", "start_timeline",
+          "timeline"] + (["last_day"] if "send_back" in t.SERVICE_FIELDS else []))),
  # The test is an ECHO of another answer, not "does this state a time": the
  # live value genuinely contains one - "right now" - and it is attached to
  # the country rather than to her availability.
@@ -4725,7 +4736,8 @@ rows = [
  # and from the client's side those two are the same bot.
  ("a name on file fills the field, so it is never asked for",
   ico._known_fields({"record_name": "tunaktun"},
-                    "passport_renewal").get("full_name"), "tunaktun"),
+                    "passport_renewal").get("full_name"),
+  None if _names.NAME_GUARD_ENABLED else "tunaktun"),
  ("a number with nothing on file still gets the question",
   "full_name" in ico._known_fields({"record_name": ""}, "passport_renewal"), False),
  # `replacement` joined 2026-09-10 - same complaint, same words, a third time.
@@ -4733,9 +4745,9 @@ rows = [
  # has already caught one field-set change it was meant to (2026-09-10).
  ("and the WhatsApp push name is not evidence on these flows",
   sorted(t.NAME_FROM_RECORD_ONLY),
-  ["candidate_new_hiring", "complaint", "direct_hiring", "home_leave",
-   "insurance", "new_hiring", "passport_renewal", "renewal", "replacement",
-   "transfer_employer"]),
+  sorted(["candidate_new_hiring", "complaint", "direct_hiring", "home_leave",
+          "insurance", "new_hiring", "passport_renewal", "renewal", "replacement",
+          "transfer_employer"] + (["send_back"] if "send_back" in t.SERVICE_FIELDS else []))),
  ("a name we hold is greeted with, not just filed",
   "CARRIES the name" in ico.RECORD_NAME_NOTE, True),
  ("and it is still never re-asked",
@@ -4994,8 +5006,12 @@ rows = [
  # staying and ages." The count alone cannot be matched: six people is two
  # adults and four children, or four adults and two elderly parents.
  ("the household question asks who lives there, not just how many",
+  # Dec 2026 FIX 1: Thomas's wording, "Please specify whether they are
+  # adults, elderly parents and/or children" in place of "who are they".
   all(w in _flat(_hh().question).lower()
-      for w in ("how many", "who are they", "elderly", "children")), True),
+      for w in ("how many",
+                "specify whether they are" if t.HOUSEHOLD_Q_V2_ENABLED else "who are they",
+                "elderly", "children")), True),
  # "Why will knowing my name help you in recommending a helper that suits my
  # household?" - the reason for the RUN of questions welded onto the NAME
  # question, producing a claim that is not true.

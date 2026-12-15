@@ -349,6 +349,16 @@ class Settings(BaseSettings):
     ask_contact_preference: bool = False
     jobseeker_docs_request_enabled: bool = True
     household_negation_fix_enabled: bool = True
+    # Thomas's testing, 29 Nov - 15 Dec 2026: eight fixes, one switch each, read
+    # once at import. Unset = the new behaviour; false = the behaviour before.
+    household_q_v2_enabled: bool = True
+    send_back_intent_enabled: bool = True
+    correction_guard_enabled: bool = True
+    speak_to_staff_enabled: bool = True
+    intro_once_enabled: bool = True
+    name_guard_enabled: bool = True
+    intake_msg_v2_enabled: bool = True
+    all_at_once_fix_enabled: bool = True
 
     # The WhatsApp Business app can send greeting and away messages by itself.
     # They arrive as outbound messages the bot did not send, which the agent

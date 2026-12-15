@@ -2465,3 +2465,118 @@ def numbered_items_on_own_lines(reply: str) -> str:
         pieces.append(paragraph[last:].strip())
         out.extend(p for p in pieces if p)
     return "\n".join(out)
+
+
+# --- Dec 2026 FIX 5 (INTRO_ONCE_ENABLED) ------------------------------------
+# Thomas, 29 Nov 2026: "not sure why the bot is repeating that it's AI
+# assistant when the previous text it sent me already introduced itself". The
+# greeting introduced Claire, and the reply that thanks them for their name
+# said it again ("Thanks lucas. I'm Claire, Ming Hwee's AI assistant. I'll
+# ask a few quick questions..." - read from production, Thomas's thread of
+# 24 Nov). without_reintroduction only ever removed an introduction at the
+# OPENING of a reply. Now, once Claire has introduced herself on this thread
+# within the last 24 hours, "I'm Claire, Ming Hwee's AI assistant." is taken
+# out wherever it sits, unless the client asked who she is. False = as before.
+try:
+    from app.config import settings as _dec_settings
+
+    INTRO_ONCE_ENABLED = _dec_settings.intro_once_enabled
+except Exception:  # noqa: BLE001
+    INTRO_ONCE_ENABLED = False
+INTRO_ONCE_HOURS = 24
+_CLAIRE_INTRO = re.compile(
+    r"(?:(?<=^)|(?<=[.!?]\s)|(?<=\n))[ \t]*"
+    r"(?:(?:hi|hello|hey)\b[^.!?\n]{0,30}?[,!.]?\s*)?"
+    r"(?:I(?:'|’|\s+a)m|this\s+is|it(?:'|’)s)\s+Claire\b"
+    r"(?:\s*,?\s*(?:Ming\s+Hwee(?:'|’)s\s+)?(?:AI\s+)?assistant\b)?"
+    r"(?:\s*,?\s*(?:from|at|with)\s+Ming\s+Hwee\b)?"
+    r"\s*[.!]?[ \t]*",
+    re.IGNORECASE,
+)
+_INTRODUCES_CLAIRE = re.compile(
+    r"\b(?:I(?:'|’|\s+a)m|this\s+is|it(?:'|’)s)\s+Claire\b", re.IGNORECASE
+)
+
+
+def introduces_claire(text: str) -> bool:
+    return bool(_INTRODUCES_CLAIRE.search(text or ""))
+
+
+def without_repeat_intro(reply: str, intro_hours: float | None, message: str = "") -> str:
+    """'Thanks Bella. I'm Claire, Ming Hwee's AI assistant. I'll ask...' ->
+    'Thanks Bella. I'll ask...' when she introduced herself in the last 24h."""
+    if (not INTRO_ONCE_ENABLED or not reply or intro_hours is None
+            or intro_hours >= INTRO_ONCE_HOURS or _ASKS_WHO_WE_ARE.search(message or "")):
+        return reply
+    out = _CLAIRE_INTRO.sub("", reply)
+    if out == reply:
+        return reply
+    out = re.sub(r"[ \t]{2,}", " ", out).strip()
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    if not out:
+        return reply
+    logger.info("Claire had already introduced herself on this thread - removed the repeat")
+    return out[:1].upper() + out[1:]
+
+
+# --- Dec 2026 FIX 2: no option list shows the same option twice ---------------
+# Live (Thomas, 29 Nov): "Is this replacement for Another Helper, or for another
+# helper?" - a helper filed under the name "Another Helper", offered back as
+# a known helper beside the "or for another helper" every confirmation ends
+# with. The name is now refused at the source (names.is_helper_descriptor);
+# this is the guard on the reply, for any list. False = the reply as written.
+try:
+    NO_DUPLICATE_OPTIONS = _dec_settings.send_back_intent_enabled
+except Exception:  # noqa: BLE001
+    NO_DUPLICATE_OPTIONS = False
+_OPTION_NORM = re.compile(r"^(?:for|a|an|the|to)\s+", re.IGNORECASE)
+
+
+def _option_key(text: str) -> str:
+    key = " ".join((text or "").lower().split()).strip(" ,.?")
+    while True:
+        shorter = _OPTION_NORM.sub("", key)
+        if shorter == key:
+            return key
+        key = shorter
+
+
+def without_duplicate_options(reply: str) -> str:
+    """Each question's option list with every option once: 'for X, or for X?'
+    -> 'for X?', and 'A, B, A, or C?' -> 'A, B, or C?'."""
+    if not NO_DUPLICATE_OPTIONS or not reply or " or " not in reply.lower():
+        return reply
+
+    def fix_question(question: str) -> str:
+        body = question[:-1]
+        cut = body.lower().rfind(" or ")
+        if cut < 0:
+            return question
+        left, right = body[:cut].rstrip(" ,"), body[cut + 4:]
+        right_option = re.sub(r"^\s*for\s+", "", right, flags=re.IGNORECASE)
+        # "... (for) A, or (for) B?" with A and B the same option.
+        segment_start = left.rfind(",") + 1
+        segment = left[segment_start:]
+        fors = list(re.finditer(r"\bfor\s+", segment, re.IGNORECASE))
+        a_start = segment_start + (fors[-1].end() if fors else len(segment) - len(segment.lstrip()))
+        if _option_key(left[a_start:]) and _option_key(left[a_start:]) == _option_key(right_option):
+            return f"{left[:a_start]}{right_option}?"
+        # A comma list ending in "or ...": "A, B, A, or C?"
+        listed = re.search(r"(\s*)((?:[^,?;:\n]{1,40},\s+){1,8}(?:or\s+)?[^,?;:\n]{1,40})$", body)
+        if listed:
+            parts = re.split(r",\s+(?:or\s+)?|\s+or\s+", listed.group(2))
+            seen, kept = set(), []
+            for part in parts:
+                key = _option_key(part)
+                if key and key not in seen:
+                    seen.add(key)
+                    kept.append(part.strip())
+            if 1 <= len(kept) < len(parts):
+                text = kept[0] if len(kept) == 1 else ", ".join(kept[:-1]) + ", or " + kept[-1]
+                return body[:listed.start()] + listed.group(1) + text + "?"
+        return question
+
+    out = re.sub(r"[^.!?\n]*\?", lambda m: fix_question(m.group(0)), reply)
+    if out != reply:
+        logger.info("A question offered the same option twice - the repeat was removed")
+    return out

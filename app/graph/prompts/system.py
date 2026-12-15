@@ -366,6 +366,13 @@ def _contact_block(state: dict[str, Any]) -> str:
     # themselves still reaches the model - it lands in `collected_info` and is
     # printed as an answered field - so nothing is lost by leaving it out here.
     name = state.get("record_name") or ""
+    # Dec 2026 FIX 6 (NAME_GUARD): the client's name is the one they give in
+    # this conversation - it reaches the model as an answered field - never
+    # one from our records ("Lucas" was a lead's name from an earlier chat).
+    from app.graph.names import NAME_GUARD_ENABLED
+
+    if NAME_GUARD_ENABLED:
+        name = ""
     lines = [f"- Contact type: {contact_type}"]
     if name:
         lines.append(f"- Their name, from our records: {name}")

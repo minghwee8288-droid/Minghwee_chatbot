@@ -28,6 +28,7 @@ from app.graph.prompts.templates import (
 from app.graph.state import (
     ALL_INTENTS,
     CANDIDATE_INTENT,
+    CASE_INTENT,
     KB_QUESTION_INTENTS,
     MEDIA_INTENT,
     SERVICE_INTENTS,
@@ -893,6 +894,13 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
         )
         return {"suppress_reply": True, "reply": ""}
 
+    # Dec 2026 (Thomas's testing): decided before the model - "I'm not Lucas",
+    # "do you know who I am?", and asking for a person by name. Each behind its
+    # own switch; with them off this returns None and nothing here runs.
+    early = await _before_the_model(state, message)
+    if early is not None:
+        return early
+
     # Started before the classifier and awaited after it (Step 3, above).
     harm_check = (
         asyncio.ensure_future(confirm_harm(message))
@@ -1413,6 +1421,12 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
         else:
             intent = "new_hiring"
 
+    # Dec 2026 FIX 2-4: sending a helper home, a correction, a completed case.
+    dec_update: dict[str, Any] = {}
+    intent, service_type, dec_update = _after_the_model(
+        state, message, intent, service_type, active_service
+    )
+
     # Last, so none of the rules above that hold a live collection can hold this one.
     seeks_work = seeks_work_herself(message) and intent not in {
         "dispute_assault", ticket_service.MISSING_HELPER, ticket_service.COMPLAINT,
@@ -1477,6 +1491,7 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
 
     if answer_only:
         update["answer_only"] = True
+    update.update(dec_update)
 
     if HUMAN_REQUEST_PATTERNS.search(message):
         # Honour it silently: no announcement, the bot simply steps aside.
@@ -1486,7 +1501,7 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     # A vague request for something only a person can do: ask first, ticket
     # after (app/graph/clarify.py). Never for a harm report, a missing helper,
     # a complaint or an explicit ask for a person - those stay immediate.
-    if clarify.VAGUE_ACTION_CLARIFY:
+    if clarify.VAGUE_ACTION_CLARIFY and not update.get("end_turn"):
         update.update(_clarify_decision(state, message, intent))
 
     logger.info(
@@ -1533,3 +1548,218 @@ def _clarify_decision(state: ConversationState, message: str, intent: str) -> di
         )
         update.update({"clarify_action": kind, "needs_handover": False, "handover_reason": None})
     return update
+
+
+
+# --- Dec 2026: Thomas's testing (29 Nov - 15 Dec) ---------------------------
+# Each piece is behind its own switch (app/config.py); with all of them off
+# neither hook below changes anything.
+from app.graph import corrections as _corrections  # noqa: E402
+from app.graph import names as _names  # noqa: E402
+from app.graph import send_back as _send_back  # noqa: E402
+from app.graph import staff as _staff  # noqa: E402
+from app.services import lead as _lead_service  # noqa: E402
+
+
+def _held_names(state: ConversationState) -> list[str]:
+    """Names we hold or have used for this client, most recent first."""
+    out: list[str] = []
+    collected = state.get("collected_info") or {}
+    lead = state.get("matched_lead") if isinstance(state.get("matched_lead"), dict) else {}
+    for value in (
+        collected.get("full_name"),
+        lead.get("full_name"),
+        state.get("record_name"),
+        state.get("customer_name"),
+    ):
+        name = str(value or "").strip()
+        if name and not name.lower().startswith("whatsapp lead") and name not in out:
+            out.append(name)
+    return out
+
+
+def _given_in_chat(state: ConversationState) -> str:
+    """The name the client typed to our name question in this conversation."""
+    from app.graph.nodes.info_collector import name_given_earlier
+
+    collected = str((state.get("collected_info") or {}).get("full_name") or "").strip()
+    earlier = name_given_earlier(state.get("history_text") or "") or ""
+    if collected and earlier and collected.lower() == earlier.lower():
+        return collected
+    return earlier
+
+
+async def _name_question(state: ConversationState, message: str) -> dict[str, Any] | None:
+    """'I'm not Lucas' / 'Do you know who I am?' - answered, honestly, here."""
+    held = _held_names(state)
+    denied = _names.denied_name(message, held)
+    asked_who = _names.asks_who_i_am(message)
+    if denied is None and not asked_who:
+        return None
+    given = _given_in_chat(state)
+    lead = state.get("matched_lead") if isinstance(state.get("matched_lead"), dict) else None
+    stale = ""
+    if lead and str(lead.get("full_name") or "").strip() and not str(
+            lead.get("full_name")).lower().startswith("whatsapp lead"):
+        stale = str(lead["full_name"]).strip()
+    collected_name = str((state.get("collected_info") or {}).get("full_name") or "").strip()
+    update: dict[str, Any] = {
+        "intent": state.get("intent") or "other",
+        "service_type": state.get("service_type"),
+        "intent_confidence": 1.0,
+        "end_turn": True,
+    }
+    removed = ""
+    if denied is not None:
+        removed = denied or collected_name or stale
+        reply = _names.DENIAL_REPLY
+        reason = "the client said the name we used is not theirs"
+    elif given and not (state.get("name_removed") and given.lower() == str(state.get("name_removed")).lower()):
+        reply = _names.WHO_KNOWN_REPLY.format(name=_names.valid_client_name(given) or given)
+        reason = "asked who they are - the name they gave in this chat"
+        return {**update, "reply": reply, "intent_reasoning": reason}
+    elif state.get("name_removed") or stale or collected_name:
+        removed = str(state.get("name_removed") or stale or collected_name)
+        reply = _names.WHO_REMOVED_REPLY.format(name=_names.valid_client_name(removed) or removed)
+        reason = "asked who they are - a stored name from an earlier chat, taken back"
+    else:
+        reply = _names.WHO_NONE_REPLY
+        reason = "asked who they are - no name held"
+    if removed:
+        update["name_removed"] = removed
+        if collected_name and collected_name.lower() in {removed.lower(), f"not {removed}".lower()} \
+                or (collected_name and removed.lower() in collected_name.lower()):
+            update["collected_info"] = {"__clear__": ["full_name"]}
+        await _lead_service.clear_bot_written_name(lead, removed)
+        created = state.get("created_lead_id")
+        if created:
+            await _lead_service.clear_bot_written_name(
+                {"id": created, "source": "chatbot", "full_name": collected_name,
+                 "lead_kind": state.get("created_lead_kind"), "phone": state.get("phone")},
+                collected_name)
+    if reply.endswith("May I know your name?"):
+        update["last_question"] = {"key": "full_name", "text": reply}
+        if "collected_info" not in update and collected_name and not given:
+            update["collected_info"] = {"__clear__": ["full_name"]}
+    logger.info("Conversation %s: %s", state.get("conversation_id"), reason)
+    return {**update, "reply": reply, "intent_reasoning": reason}
+
+
+def _awaiting_staff_reason(state: ConversationState) -> dict[str, Any] | None:
+    pending = state.get("staff_request")
+    if not isinstance(pending, dict) or not pending.get("asked"):
+        return None
+    last = last_bot_line(state.get("history_text") or "") or ""
+    return pending if "what it's about" in last else None
+
+
+async def _before_the_model(state: ConversationState, message: str) -> dict[str, Any] | None:
+    if _names.NAME_GUARD_ENABLED:
+        named = await _name_question(state, message)
+        if named is not None:
+            return named
+    if not _staff.SPEAK_TO_STAFF_ENABLED:
+        return None
+    if (_COMPLAINT.search(message) or _MISSING_HELPER.search(message)
+            or clarify.asks_for_call(message)):
+        return None
+    base = {"intent": CASE_INTENT, "service_type": state.get("service_type"),
+            "intent_confidence": 1.0, "needs_handover": False, "handover_reason": None}
+    asked, name = _staff.staff_requested(message)
+    pending = _awaiting_staff_reason(state)
+    if pending and not asked:
+        logger.info("Conversation %s: what the request to speak to %s is about",
+                    state.get("conversation_id"), pending.get("name") or "our team")
+        return {**base, "clarify_action": "staff_reason",
+                "intent_reasoning": "the reason for speaking to a member of staff"}
+    if asked:
+        logger.info("Conversation %s: asked to speak to %s - no intake",
+                    state.get("conversation_id"), name or "a member of our team")
+        return {**base, "clarify_action": "staff",
+                "staff_request": {"name": name, "asked": True},
+                "intent_reasoning": f"asked to speak to {name or 'a person'}"}
+    return None
+
+
+_NOT_SEND_BACK = {"dispute_assault", ticket_service.MISSING_HELPER, ticket_service.COMPLAINT}
+
+
+def _after_the_model(
+    state: ConversationState, message: str, intent: str, service_type: str | None,
+    active_service: str | None,
+) -> tuple[str, str | None, dict[str, Any]]:
+    update: dict[str, Any] = {}
+    last = last_bot_line(state.get("history_text") or "") or ""
+
+    # FIX 2: sending her home, without a replacement.
+    if _send_back.SEND_BACK_INTENT_ENABLED and intent not in _NOT_SEND_BACK:
+        kind = _send_back.request_kind(message)
+        if _send_back.CLARIFY_QUESTION in last:
+            kind = "replacement" if _send_back.picks_replacement(message) else "send_back"
+        if kind == "no_new":
+            kind = ("send_back" if _send_back.SEND_BACK in (active_service, service_type)
+                    or "replacement" in (active_service, service_type) else None)
+        if kind == "send_back":
+            if service_type != _send_back.SEND_BACK:
+                logger.info("Conversation %s: %r is sending the helper home - %s, not %r",
+                            state.get("conversation_id"), message[:60], _send_back.SEND_BACK, service_type)
+            intent = service_type = _send_back.SEND_BACK
+        elif kind == "replacement":
+            intent = service_type = "replacement"
+        elif kind == "unclear" and "send_back_asked" not in (state.get("flagged_once") or []):
+            update.update({"end_turn": True, "reply": _send_back.CLARIFY_QUESTION,
+                           "flagged_once": ["send_back_asked"]})
+        elif (active_service == _send_back.SEND_BACK
+              and service_type in {"replacement", "new_hiring"}
+              and not _send_back.picks_replacement(message)):
+            intent = service_type = _send_back.SEND_BACK
+
+    # FIX 3: "I don't need X" - X is dropped for the rest of the conversation.
+    if _corrections.CORRECTION_GUARD_ENABLED and not update.get("end_turn"):
+        dropped = list(state.get("dropped_services") or [])
+        targets = _corrections.dropped_by(message)
+        named = _named_service(message)
+        if (not named and not targets
+                and re.search(r"\bhir(?:e|ing)\b|\b(?:a|new)\s+(?:helper|maid)\b", message, re.I)):
+            named = "new_hiring"
+        # Asked for again by name: back on.
+        if named and named in dropped and _WANTS_SERVICE.search(message) and named not in targets:
+            dropped = [d for d in dropped if d != named]
+            update["dropped_services"] = dropped
+        if targets:
+            dropped = dropped + [t for t in sorted(targets) if t not in dropped]
+            update["dropped_services"] = dropped
+            wrong = (active_service in targets) or (service_type in targets)
+            if service_type in targets:
+                if named and named not in targets:
+                    service_type = intent = named
+                else:
+                    service_type, intent = None, "other"
+            if wrong:
+                logger.info("Conversation %s: the client does not want %s - dropped",
+                            state.get("conversation_id"), ", ".join(sorted(targets)))
+                if service_type is None:
+                    update.update({"end_turn": True,
+                                   "reply": f"{_corrections.APOLOGY} {_corrections.ASK_WHAT}"})
+                else:
+                    update["apology_prefix"] = True
+        elif service_type in dropped and not (named == service_type and _WANTS_SERVICE.search(message)):
+            logger.info("Conversation %s: %s was dropped earlier - not asked about again",
+                        state.get("conversation_id"), service_type)
+            service_type, intent = None, ("other" if intent in SERVICE_INTENTS else intent)
+
+    # FIX 4: a completed case is mentioned only when the message is about it,
+    # and never starts an intake.
+    completed = state.get("completed_topics") or {}
+    if (_staff.SPEAK_TO_STAFF_ENABLED and service_type and service_type in completed
+            and service_type != active_service and intent != CASE_INTENT
+            and named_service_or_none(message) != service_type
+            and not _WANTS_SERVICE.search(message)):
+        logger.info("Conversation %s: %s is a completed case and the message is not about "
+                    "it - no intake", state.get("conversation_id"), service_type)
+        service_type, intent = None, ("other" if intent in SERVICE_INTENTS else intent)
+    return intent, service_type, update
+
+
+def named_service_or_none(message: str) -> str | None:
+    return _named_service(message)

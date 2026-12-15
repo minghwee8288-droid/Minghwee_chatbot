@@ -21,6 +21,7 @@ from fastapi import APIRouter, BackgroundTasks, Request, Response, status
 from app import timing
 from app.config import settings
 from app.graph.graph import run_turn
+from app.graph.guards import INTRO_ONCE_ENABLED
 from app.graph.guards import (
     answering_our_question,
     greeting_only,
@@ -1237,6 +1238,24 @@ async def _process_locked(
         except (KeyError, TypeError, ValueError):
             hours_since_last_message = None
 
+    # Dec 2026 FIX 5: how long ago Claire last introduced herself here, so a
+    # later reply does not say "I'm Claire" again within 24 hours.
+    claire_intro_hours = None
+    if INTRO_ONCE_ENABLED and history:
+        from app.graph.guards import introduces_claire
+
+        for row in reversed(history):
+            if row.get("direction") == "inbound" or not row.get("is_bot"):
+                continue
+            if introduces_claire(row.get("body") or ""):
+                try:
+                    said_at = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+                    claire_intro_hours = round(
+                        (datetime.now(timezone.utc) - said_at).total_seconds() / 3600, 2)
+                except (KeyError, TypeError, ValueError):
+                    claire_intro_hours = None
+                break
+
     # When a human was last on this chat, so a question pending from before the
     # pause is not answered by the first message after it (run_turn).
     last_human_at = None
@@ -1286,6 +1305,8 @@ async def _process_locked(
     }
     if call_calls:
         payload["call_context"] = call_calls
+    if INTRO_ONCE_ENABLED:
+        payload["claire_intro_hours"] = claire_intro_hours
 
     timing.phase("graph")
     try:

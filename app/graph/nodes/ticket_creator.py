@@ -242,10 +242,13 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
         message=state.get("incoming_text") or "",
         service_type=service_type,
     )
+    staff_asked = _staff_fields(state)
     if merge_target:
         await ticket_service.merge_into(merge_target["id"], service_type=service_type)
         if action_summary:
             await ticket_service.add_follow_up(merge_target["id"], action_summary)
+        if staff_asked:
+            await ticket_service.set_captured_fields(merge_target["id"], staff_asked)
         logger.info(
             "Conversation %s: %s message folded into existing ticket %s instead of a new one",
             state.get("conversation_id"),
@@ -253,6 +256,7 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
             merge_target.get("ticket_number"),
         )
         return {
+            **_staff_update(state, merge_target["id"], merge_target.get("ticket_number")),
             "ticket_id": merge_target["id"],
             "ticket_number": merge_target.get("ticket_number"),
             "handover_reason": state.get("handover_reason")
@@ -345,7 +349,8 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
         service_type=service_type,
         # Flat for the lead writer above, grouped for the human reading the
         # ticket — see structure_captured().
-        captured_info=ticket_service.structure_captured(captured, detail_keys=allowed),
+        captured_info={**ticket_service.structure_captured(captured, detail_keys=allowed),
+                       **staff_asked},
         assigned_agent_id=agent_id,
         assignment_rule=rule,
         created_lead_id=created_lead_id,
@@ -366,6 +371,7 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
     if ticket:
         update["ticket_id"] = ticket.get("id")
         update["ticket_number"] = ticket.get("ticket_number")
+        update.update(_staff_update(state, ticket.get("id"), ticket.get("ticket_number")))
 
     # The one closing message that carries its ticket number, because the
     # agency asked for it by name: "it should ... provide [a] complaint /
@@ -379,3 +385,24 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
             ticket.get("ticket_number"),
         )
     return update
+
+
+
+def _staff_fields(state: ConversationState) -> dict[str, Any]:
+    """Dec 2026 FIX 4: who the client asked to speak to (and why, when known),
+    as top-level captured_info keys. Empty for any other ticket."""
+    if state.get("clarify_action") not in ("staff", "staff_reason"):
+        return {}
+    pending = state.get("staff_request") or {}
+    fields = {"requested_staff": pending.get("name") or "our team"}
+    if pending.get("reason"):
+        fields["reason"] = pending["reason"]
+    return fields
+
+
+def _staff_update(state: ConversationState, ticket_id: Any, number: Any) -> dict[str, Any]:
+    """The ticket remembered on the request, so the reason lands on it."""
+    if state.get("clarify_action") != "staff":
+        return {}
+    return {"staff_request": {**(state.get("staff_request") or {}),
+                              "ticket_id": ticket_id, "ticket_number": number}}

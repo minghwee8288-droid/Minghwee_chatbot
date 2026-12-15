@@ -3654,3 +3654,162 @@ Before I tell you what happens next, it would help a lot if you could send us a 
 5. Your highest education certificate (we need at least 8 years of formal education)
 Helper roles are live-in only, and cleaner roles are open only to certain nationalities under MOM rules, so our team will confirm your role with you.
 ```
+
+## Thomas's testing (29 November - 15 December)
+
+Eight fixes, each behind its own switch (set in the server `.env`; all default
+on, and `false` restores exactly what was there before). Lines marked PENDING
+THOMAS APPROVAL are new wording he has not yet seen.
+
+### 1. The household question (`HOUSEHOLD_Q_V2_ENABLED`)
+
+One by one and in the all-at-once list. On a first ask the model's own
+paraphrase is replaced with this sentence (Thomas's wording):
+
+```
+How many people live in your household? Please specify whether they are adults, elderly parents and/or children.
+```
+
+### 2. Sending a helper home, without a replacement (`SEND_BACK_INTENT_ENABLED`)
+
+"Send back / send home / return my helper", "no longer need her", "terminate",
+"end her contract", "she wants to go home", with no new helper asked for. Its
+own flow: the client's name, the helper's name if we do not have it, and her
+last day, one at a time; one ticket. Never a replacement, new-helper or
+start-date question. If it is unclear, asked once (Thomas's wording):
+
+```
+Would you like a replacement helper, or just to send her home?
+```
+
+Fixed text (PENDING THOMAS APPROVAL). The process sentence is the knowledge
+base's own row ("Can I terminate my helper's employment early?"), quoted, never
+written by the model; with no such row it is left out.
+
+```
+Understood, you'd like to send <her name | your helper> home, without a replacement. Here is how it works: <the KB row>
+Understood, no replacement. We'll just arrange for <her name | your helper> to go home.
+When would you like her last day with you to be?
+Thank you. I've passed this to our team, and a live agent will connect with you shortly. In the meantime, is there anything else I can help you with?
+```
+
+The reference sentence follows the closing line, once. No option list may show
+the same option twice: "for Another Helper, or for another helper?" becomes
+"for another helper?" (a guard on every reply), and "another helper" is never
+filed or offered as a helper's name.
+
+### 3. Corrections and repeats (`CORRECTION_GUARD_ENABLED`)
+
+"I don't need X", "nothing to do with X", "not X": X is dropped for the
+conversation until the client asks for it again. Fixed text (PENDING THOMAS
+APPROVAL):
+
+```
+Sorry about that. What can I help you with?
+```
+
+or "Sorry about that." before the reply when the message also asks for
+something else. A question is never asked a third time. The second ask is
+rephrased (added to the collector instruction):
+
+```
+You have asked this once already and the answer did not fit. Ask it ONE more time in simpler, different words - not the same sentence again.
+```
+
+If the model writes the same question again anyway, it opens "Sorry if that
+wasn't clear." (PENDING). The third time, the field goes to our team and the
+next question follows:
+
+```
+No problem, I'll pass that one to our team so they can help with it.
+```
+
+### 4. "Talk to Shirley" (`SPEAK_TO_STAFF_ENABLED`)
+
+Starts no intake; the name is never a helper's name. One handover ticket with
+`captured_info.requested_staff` and the reason; assignment unchanged. Thomas's
+wording ("our team" / "them" / "they" when no name is given):
+
+```
+Sure, I'll let Shirley know you'd like to speak with her. Could you tell me briefly what it's about, so she can help you faster?
+```
+
+Their next message is saved as the ticket's reason (PENDING THOMAS APPROVAL),
+followed by the reference sentence once:
+
+```
+Thank you, I've passed this to our team, and Shirley will get back to you shortly.
+```
+
+A completed case is mentioned only when the message is about it, and never
+starts an intake.
+
+### 5. Claire introduces herself once (`INTRO_ONCE_ENABLED`)
+
+After she has introduced herself in the last 24 hours, "I'm Claire, Ming Hwee's
+AI assistant." is taken out of later lines, unless the client asks who she is.
+
+### 6. Names (`NAME_GUARD_ENABLED`)
+
+Only a name the client gave in this WhatsApp conversation is used; otherwise
+"May I know your name?" comes before the intake. Lead, case, placement and
+WhatsApp-profile names are never used in a greeting. Not / no / yes / ok /
+elderly / sure, service words and verbs are never names; a name is
+capitalised ("lucas" -> "Lucas"). Fixed text:
+
+```
+Sorry about that. May I know your name?                      ("I'm not Lucas"; PENDING)
+I had the name Lucas saved from an earlier chat on this number, which seems wrong. I've removed it. May I know your name?   (Thomas's wording)
+You told me your name is <name> earlier in this chat.        (PENDING)
+I don't have your name yet. May I know your name?            (PENDING)
+```
+
+"I'm not Lucas" also removes Lucas from a lead the bot wrote.
+
+### 7. The intake message (`INTAKE_MSG_V2_ENABLED`)
+
+New hire: greeting, the name, then:
+
+```
+Thanks <Name>. What would you mainly need help with — childcare, eldercare, general housework and cooking, or a combination?
+```
+
+and after the answer, Thomas's approved message:
+
+```
+Thanks for sharing, <Name>. To match you accurately, I'd like to understand your household and requirements a little better. This helps us recommend helpers who suit your family from the start, so you save time later.
+
+I'll ask one question at a time, and there are no wrong answers. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions.
+
+Since you need help with <their answer>, could you start by telling me <first question>?
+```
+
+`<first question>`: childcare -> "how many children you have and how old they
+are"; eldercare -> "who needs care, and their age, how mobile they are and any
+medical conditions"; housework -> "how many people live in your household, and
+whether they are adults, elderly parents and/or children". It replaces the
+15 November intro line and empathy line for new hire. Only when the answer
+shares a personal detail, one short sentence reflecting it goes after
+"Thanks for sharing, <Name>." (a model call, never assuming; dropped if it
+assumes):
+
+```
+You write ONE short, warm sentence (under 20 words) that reflects only what the client said about their own situation. No question. Never assume anything they did not say: no divorce, separation, death, illness, spouse or being alone unless those are their own words. Never write "I understand". Reply with the sentence only.
+```
+
+Other services, same structure (PENDING THOMAS APPROVAL), with the purpose
+clauses in the 15 November table:
+
+```
+Thanks, <Name>. To <purpose>, I'd like to ask you a few quick questions.
+
+I'll ask one question at a time, and there are no wrong answers. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions.
+
+<first question>
+```
+
+### 8. All at once (`ALL_AT_ONCE_FIX_ENABLED`)
+
+Asking for the list sends it at once, with the question still pending and every
+unanswered field, as one list. Before the closing summary, any required field
+still missing is asked once more.

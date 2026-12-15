@@ -32,6 +32,7 @@ import no_network  # noqa: E402,F401 - first: this suite cannot reach production
 from app.api import webhook as _wh  # noqa: E402
 from app.graph import graph as _graph  # noqa: E402
 from app.graph import guards  # noqa: E402
+from app.graph import staff  # noqa: E402 - Dec 2026 FIX 4
 from app.graph.helper_rights import HELPER_RIGHTS_MESSAGE  # noqa: E402
 from app.graph.nodes import intent_classifier as _ic_mod  # noqa: E402
 from app.graph.state import RESET_KEY  # noqa: E402
@@ -440,8 +441,14 @@ async def scenario_vague_action() -> None:
           parked["route"] == "action_clarifier" and "placement" not in (parked.get("reply") or ""))
 
     human = await turn("I want to talk to a human, send me the video", "", {})
-    check("'talk to a human' -> immediate handover, no question",
-          human.get("needs_handover") is True and human["route"] != "action_clarifier")
+    if staff.SPEAK_TO_STAFF_ENABLED:
+        # Dec 2026 FIX 4: the ticket at once, and one short question about what it is about.
+        check("'talk to a human' -> immediate handover ticket, asked only what it is about",
+              human.get("needs_handover") is True
+              and (human.get("reply") or "").endswith(staff.ask_reply(None)))
+    else:
+        check("'talk to a human' -> immediate handover, no question",
+              human.get("needs_handover") is True and human["route"] != "action_clarifier")
     with patch.object(_ic, "confirm_harm", new=AsyncMock(return_value=True)):
         hurt = await turn("my employer hit me, please send help here", "", {})
     check("a harm report is never clarified", hurt.get("intent") == "dispute_assault"
@@ -696,6 +703,19 @@ async def scenario_xing_chain() -> None:
                       "rag_matches": [{"id": "r", "similarity": 0.6}], "rag_context": "x",
                       "incoming_text": "as I said, later"},
                      reply="Here is everything for your new helper enquiry: 4 to 6 weeks.")
+    if ico.ALL_AT_ONCE_FIX_ENABLED:
+        # Dec 2026 FIX 8: the required ones left unanswered after one ask are
+        # asked once more, together; the closing summary follows either way.
+        check("FIX 8: before the summary, the unanswered required fields are asked once more",
+              not done.get("info_complete") and "final_check" in (done.get("flagged_once") or [])
+              and "start_timeline" in (done.get("missing_field_keys") or []))
+        prompts.clear()
+        done = await run({**base, "collected_info": collected, "question_style": "all",
+                          "asked_field_counts": {k: 2 for k in collected},
+                          "flagged_once": ["final_check"],
+                          "rag_matches": [{"id": "r", "similarity": 0.6}], "rag_context": "x",
+                          "incoming_text": "as I said, later"},
+                         reply="Here is everything for your new helper enquiry: 4 to 6 weeks.")
     check(f"a completed intake with start_timeline 'not provided' gets the closing summary (left={[f.key for f in left]})",
           not left and done.get("info_complete") and "new_hiring" in (done.get("briefed_services") or [])
           and any("THIS message is the one" in p for p in prompts))
@@ -763,7 +783,9 @@ async def scenario_15nov() -> None:
                         extraction={"full_name": "Bella Tan"})
     reply = out.get("reply") or ""
     check("15 Nov 1: Bella gets Thomas's line, word for word, then the help-type question",
-          reply == ("Thanks Bella. I'm Claire, Ming Hwee's AI assistant. I'll ask a few quick questions "
+          # Dec 2026 FIX 7: Thomas's newer wording replaces the intro line.
+          reply == (f"Thanks Bella. {ico.INTAKE_HELP_QUESTION}" if ico.INTAKE_MSG_V2_ENABLED else
+                    "Thanks Bella. I'm Claire, Ming Hwee's AI assistant. I'll ask a few quick questions "
                     "so we can match you with the right helper. I'll go one at a time, but just tell me "
                     "if you'd prefer to answer them all in one go.\n\n" + req_q))
     check("15 Nov 1: ...no 'which would you prefer' question, and one at a time is the default",
@@ -779,7 +801,14 @@ async def scenario_15nov() -> None:
           and (later.get("reply") or "").startswith(guards.QUESTION_LIST_HEADS[0]))
 
     # 2. The warm acknowledgement after the help-type answer.
-    asked_req = {**base, "collected_info": {"full_name": "Bella Tan"},
+    # Dec 2026 FIX 7 replaces the acknowledgement for NEW HIRE with Thomas's
+    # intake message; it still runs for an employer transfer, so it is
+    # checked there.
+    ack_base = ({**base, "intent": "transfer", "service_type": t.TRANSFER_EMPLOYER}
+                if ico.INTAKE_MSG_V2_ENABLED else base)
+    ack_known = ({"transfer_direction": "taking on a transfer helper"}
+                 if ico.INTAKE_MSG_V2_ENABLED else {})
+    asked_req = {**ack_base, "collected_info": {"full_name": "Bella Tan", **ack_known},
                  "asked_field_counts": {"full_name": 1, "requirement": 1}, "question_style": "one",
                  "history_text": hello + "\nClient: Bella Tan\nYou: " + req_q}
     good = ("Thanks Bella. Managing the kids and meals on your own is a lot, so a good helper will make a "
@@ -905,9 +934,16 @@ async def scenario_15nov() -> None:
                          "history_text": "Client: Hi, I want to hire a helper\nYou: Hi Bella, " + req_q,
                          "incoming_text": "childcare"}, extraction={"requirement": "childcare"})
     reply = out.get("reply") or ""
-    check("15 Nov 6: a returning client gets 'Hi Bella, I'm Claire...' and is not asked her name",
-          reply.startswith("Hi Bella, I'm Claire, Ming Hwee's AI assistant. I'll ask a few quick questions")
-          and "your name" not in reply.lower())
+    if ico.INTAKE_MSG_V2_ENABLED:
+        # Dec 2026 FIX 6/7: no "Hi Bella" from our records; her answer to the
+        # help-type question gets Thomas's message, and her name is not asked again.
+        check("15 Nov 6: a returning client gets 'Hi Bella, I'm Claire...' and is not asked her name",
+              reply.startswith("Thanks for sharing, Bella. To match you accurately")
+              and "your name" not in reply.lower())
+    else:
+        check("15 Nov 6: a returning client gets 'Hi Bella, I'm Claire...' and is not asked her name",
+              reply.startswith("Hi Bella, I'm Claire, Ming Hwee's AI assistant. I'll ask a few quick questions")
+              and "your name" not in reply.lower())
 
     # 8. The switches and their defaults.
     check("15 Nov 8: the five switches, each with the new behaviour as its default",
@@ -3282,6 +3318,316 @@ async def _status_of_in_progress(world: "CallWorld") -> str:
         return await _call_context.process_call(world.calls["call-8c"])
 
 
+async def scenario_dec2026() -> None:
+    """Thomas's testing, 29 Nov - 15 Dec 2026: the nine tests of the brief, run
+    through the real classifier, collector, action clarifier, ticket creator
+    and run_turn's post-guards, with the model and the database stubbed."""
+    from app.graph import corrections, names, send_back
+    from app.graph.nodes.action_clarifier import action_clarifier
+    from app.services import lead as lead_service
+    from app.services import rag as rag_service
+    from app.services import ticket as t
+    ico = importlib.import_module("app.graph.nodes.info_collector")
+    _tc = importlib.import_module("app.graph.nodes.ticket_creator")
+    sw = (t.HOUSEHOLD_Q_V2_ENABLED, send_back.SEND_BACK_INTENT_ENABLED,
+          corrections.CORRECTION_GUARD_ENABLED, staff.SPEAK_TO_STAFF_ENABLED,
+          guards.INTRO_ONCE_ENABLED, names.NAME_GUARD_ENABLED,
+          ico.INTAKE_MSG_V2_ENABLED, ico.ALL_AT_ONCE_FIX_ENABLED)
+    check("Dec 2026: the eight switches are on by default", all(sw))
+    kb_row = {"question": "Can I terminate my helper's employment early?", "similarity": 0.62,
+              "answer": "Yes. You may terminate the employment at any time with proper notice "
+                        "(typically 1 month or salary in lieu of notice). You must cancel the work "
+                        "permit within 7 days of her departure, arrange repatriation or transfer, "
+                        "and settle all outstanding salary."}
+
+    async def classify(text, history="", verdict=None, **extra):
+        state = {"conversation_id": 9, "phone": CLIENT, "contact_type": "employer",
+                 "incoming_text": text, "history_text": history, "collected_info": {},
+                 "blocked_topics": {}, **extra}
+        llm = AsyncMock(return_value=dict(verdict or {"intent": "other", "service_type": None,
+                                                      "confidence": 0.8}))
+        clear_name = AsyncMock(return_value=True)
+        with patch.object(_ic, "complete_json", new=llm), \
+             patch.object(lead_service, "clear_bot_written_name", new=clear_name):
+            out = await _ic.intent_classifier(state)
+        out["_route"] = _graph.route_after_intent({**state, **out})
+        out["_llm_calls"] = llm.await_count
+        out["_cleared"] = clear_name.await_args_list
+        return out
+
+    async def collect(state, extraction=None, reply="Got it."):
+        async def model(system_prompt, *a, **kw):
+            m = re.search(r'The office asks this as: "([^"]+)"', system_prompt or "")
+            return f"Got it. {m.group(1)}" if m and reply == "Got it." else reply
+        with patch.object(ico, "complete", new=model, create=True), \
+             patch.object(ico, "complete_json", new=AsyncMock(return_value=dict(extraction or {})),
+                          create=True), \
+             patch.object(rag_service, "search", new=AsyncMock(return_value=[kb_row])), \
+             patch.object(_rag_node, "briefing_records", new=AsyncMock(return_value={})), \
+             patch.object(ico, "_open_lead_early", new=AsyncMock(return_value={})):
+            return await ico.info_collector(state)
+
+    base = {"conversation_id": 9, "phone": CLIENT, "contact_type": "employer",
+            "rag_matches": [], "rag_context": "", "prior_hires": 0}
+    hello = "Client: Hi\nYou: Hi, I'm Claire, Ming Hwee's AI assistant. How can I help you today?"
+
+    # 1. The household question, one by one and in the list.
+    hh = "How many people live in your household? Please specify whether they are adults, " \
+         "elderly parents and/or children."
+    check("Dec 1: the household question is Thomas's wording", t.HOUSEHOLD_QUESTION == hh)
+    out = await collect({**base, "intent": "new_hiring", "service_type": "new_hiring",
+                         "question_style": "one", "incoming_text": "Child care only",
+                         "history_text": hello + "\nClient: Bella\nYou: What would you mainly need help with?",
+                         "collected_info": {"full_name": "Bella", "requirement": "childcare",
+                                            "children_detail": "2, aged 3 and 5"},
+                         "asked_field_counts": {"full_name": 1, "requirement": 1, "children_detail": 1}},
+                        reply="x")
+    check("Dec 1: ...asked one by one in those words",
+          hh in (out.get("reply") or "") or "Besides your" in (out.get("reply") or ""))
+    para = await collect({**base, "intent": "new_hiring", "service_type": "new_hiring",
+                          "question_style": "one", "incoming_text": "General housework",
+                          "history_text": hello + "\nClient: Bella\nYou: What would you mainly need help with?",
+                          "collected_info": {"full_name": "Bella"},
+                          "asked_field_counts": {"full_name": 1, "requirement": 1}},
+                         extraction={"requirement": "general housework"},
+                         reply="Thanks Bella. How many people live in your household, including adults, "
+                               "elderly parents and children?")
+    check("Dec 1: ...even when the model paraphrases it (live, 15 Dec)",
+          (para.get("reply") or "").endswith(hh) and "including adults" not in (para.get("reply") or ""))
+    msg, _ = ico.all_questions_message(t.missing_fields("new_hiring", {"full_name": "B"}),
+                                       {"full_name": "B"}, first=True)
+    check("Dec 1: ...and in the all-at-once list, never 'who are they'",
+          hh in msg and "who are they" not in msg)
+
+    # 2. "send back my helper", three ways, then the essentials and one ticket.
+    rep = {"intent": "replacement", "service_type": "replacement", "confidence": 0.9}
+    first = await classify("hi i would like to send back my helper", verdict=rep)
+    check("Dec 2: 'send back my helper' is send_back, not a replacement",
+          first.get("service_type") == "send_back" and first["_route"] == "rag_retriever")
+    out = await collect({**base, "intent": "send_back", "service_type": "send_back",
+                         "incoming_text": "hi i would like to send back my helper",
+                         "history_text": hello, "collected_info": {}, "asked_field_counts": {}})
+    r1 = out.get("reply") or ""
+    check("Dec 2: ...acknowledged, the KB's own process quoted, then her name - nothing else",
+          r1.startswith(send_back.OPENING.format(who="your helper"))
+          and "You must cancel the work permit within 7 days" in r1
+          and r1.rstrip().endswith("May I know your name?")
+          and not re.search(r"replac(?:e|ement)\s+helper|new helper|start", r1.split("Here is")[0], re.I))
+    hist = hello + "\nClient: hi i would like to send back my helper\nYou: " + r1
+    for text in ("i do not need her anymore", "i don't need a new helper"):
+        again = await classify(text, hist, verdict=rep, service_type="send_back")
+        check(f"Dec 2: '{text}' stays on send_back", again.get("service_type") == "send_back")
+    out2 = await collect({**base, "intent": "send_back", "service_type": "send_back",
+                          "collected_service": "send_back", "incoming_text": "i don't need a new helper",
+                          "history_text": hist, "collected_info": {}, "asked_field_counts": {"full_name": 1},
+                          "last_question": {"key": "full_name", "text": r1}})
+    check("Dec 2: ...the restated request is acknowledged, no replacement question",
+          (out2.get("reply") or "").startswith("Understood, no replacement")
+          and "start" not in (out2.get("reply") or "").lower())
+    done = await collect({**base, "intent": "send_back", "service_type": "send_back",
+                          "collected_service": "send_back", "incoming_text": "end of this month",
+                          "history_text": hist, "collected_info": {"full_name": "Greta", "helper_name": "Jane"},
+                          "asked_field_counts": {"full_name": 1, "helper_name": 1, "last_day": 1}},
+                         extraction={"last_day": "end of this month"})
+    check("Dec 2: ...her last day closes it with one handover line",
+          done.get("info_complete") and done.get("reply") == send_back.CLOSING)
+    created = []
+
+    async def create(**kw):
+        created.append(kw)
+        return {"id": "t-sb", "ticket_number": "CB-2026-0401"}
+    with patch.object(_tc.ticket_service, "create", new=create), \
+         patch.object(_tc.ticket_service, "pick_ticket_to_update", new=AsyncMock(return_value=None)), \
+         patch.object(_tc.assignment_service, "resolve_agent", new=AsyncMock(return_value=(None, "unassigned"))), \
+         patch.object(_tc, "_finish_lead", new=AsyncMock(return_value=None)), \
+         patch.object(_tc, "_maybe_create_lead", new=AsyncMock(return_value=None)):
+        tk = await _tc.ticket_creator({**base, "intent": "send_back", "service_type": "send_back",
+                                       "collected_info": done.get("collected_info") or {},
+                                       "info_complete": True})
+    check("Dec 2: ...one ticket, filed under replacement with send_back as its topic",
+          len(created) == 1 and created[0]["service_type"] == "send_back"
+          and tk.get("ticket_number") == "CB-2026-0401"
+          and t.TICKET_SERVICE_FALLBACK.get("send_back") == "replacement")
+    unclear = await classify("my helper wants to go home", verdict=rep)
+    check("Dec 2: unclear -> asked once, in Thomas's words",
+          unclear.get("reply") == send_back.CLARIFY_QUESTION and unclear["_route"] == _graph.END)
+    nh = await classify("I don't need a new helper", verdict={"intent": "new_hiring",
+                        "service_type": "new_hiring"}, service_type="new_hiring")
+    check("Dec 2: ...but 'no new helper' in a new-hire enquiry is not sending anyone home",
+          nh.get("service_type") != "send_back")
+
+    # 3. No option list shows the same option twice.
+    check("Dec 3: 'for Another Helper, or for another helper?' loses the repeat",
+          guards.without_duplicate_options("Is this replacement for Another Helper, or for another helper?")
+          == "Is this replacement for another helper?")
+    check("Dec 3: ...and a comma list too",
+          guards.without_duplicate_options("Which: Filipino, Indonesian, Filipino, or no preference?")
+          == "Which: Filipino, Indonesian, or no preference?")
+    check("Dec 3: ...a real choice is left alone",
+          guards.without_duplicate_options("Is this home leave for Yoyo, or for another helper?")
+          == "Is this home leave for Yoyo, or for another helper?")
+    check("Dec 3: 'Another Helper' is never offered as a known helper",
+          ico.known_helpers_for({"known_helpers": [{"helper_name": "Another Helper"},
+                                                   {"helper_name": "Jane"}]}, "replacement")
+          == [{"helper_name": "Jane"}])
+    for opts in (t.SERVICE_FIELDS.values()):
+        for f in opts:
+            if f.options and len({o.lower() for o in f.options}) != len(f.options):
+                check(f"Dec 3: {f.key} offers an option twice", False)
+
+    # 4. "I need to talk to Shirley" on a number with a completed direct hire.
+    done_dh = {"direct_hiring": {"ticket_number": "CB-2026-0240", "status": "resolved"}}
+    ask = await classify("Hi. I need to talk to Shirley", verdict={"intent": "case_enquiry",
+                         "service_type": "direct_hiring"}, completed_topics=done_dh)
+    check("Dec 4: 'talk to Shirley' starts no intake and names no helper",
+          ask.get("clarify_action") == "staff" and ask["_route"] == "action_clarifier"
+          and (ask.get("staff_request") or {}).get("name") == "Shirley" and ask["_llm_calls"] == 0)
+    asked = await action_clarifier({**base, "incoming_text": "Hi. I need to talk to Shirley",
+                                    "history_text": "", **ask})
+    check("Dec 4: ...the speak-to-staff reply, no direct hire, a ticket raised",
+          asked.get("reply", "").endswith(staff.ask_reply("Shirley")) and asked.get("needs_handover")
+          and "direct hire" not in asked.get("reply", "").lower())
+    created.clear()
+    with patch.object(_tc.ticket_service, "create", new=create), \
+         patch.object(_tc.ticket_service, "pick_ticket_to_update", new=AsyncMock(return_value=None)), \
+         patch.object(_tc.assignment_service, "resolve_agent", new=AsyncMock(return_value=(None, "unassigned"))), \
+         patch.object(_tc, "_finish_lead", new=AsyncMock(return_value=None)), \
+         patch.object(_tc, "_maybe_create_lead", new=AsyncMock(return_value=None)):
+        tk = await _tc.ticket_creator({**base, "intent": "case_enquiry", "service_type": None,
+                                       **ask, **asked})
+    check("Dec 4: ...requested_staff on the ticket, assignment untouched",
+          len(created) == 1 and created[0]["captured_info"].get("requested_staff") == "Shirley"
+          and (tk.get("staff_request") or {}).get("ticket_number") == "CB-2026-0401")
+    hist4 = "Client: Hi. I need to talk to Shirley\nYou: " + asked["reply"]
+    why = await classify("about my refund", hist4, staff_request=tk["staff_request"])
+    saved = AsyncMock()
+    with patch.object(_tc.ticket_service, "set_captured_fields", new=saved), \
+         patch.object(_tc.ticket_service, "add_follow_up", new=AsyncMock()):
+        noted = await action_clarifier({**base, "incoming_text": "about my refund",
+                                        "history_text": hist4, "staff_request": tk["staff_request"], **why})
+    check("Dec 4: 'about my refund' is saved on that ticket and the reference given once",
+          why.get("clarify_action") == "staff_reason"
+          and saved.await_args.args[1] == {"reason": "about my refund"}
+          and (noted.get("reply") or "").count("CB-2026-0401") == 1)
+    check("Dec 4: ...and never filed as the client's name",
+          names.valid_client_name("about my refund") is None)
+
+    # 5. Greeting, then the intake: "I'm Claire" once.
+    intake = ico.intro_v2_line("new_hiring", "Bella", False)
+    cleaned = guards.without_repeat_intro(intake, 0.1)
+    check("Dec 5: a later line drops 'I'm Claire' within 24 h of the greeting",
+          "I'm Claire" not in cleaned and cleaned.startswith("Thanks Bella."))
+    check("Dec 5: ...but keeps it when they ask who she is, or after 24 h",
+          "I'm Claire" in guards.without_repeat_intro(intake, 0.1, "who are you?")
+          and "I'm Claire" in guards.without_repeat_intro(intake, 30.0))
+    named_turn = await collect({**base, "intent": "new_hiring", "service_type": "new_hiring",
+                                "incoming_text": "Bella", "history_text": hello +
+                                "\nClient: I want to hire a helper\nYou: Got it. May I know your name?",
+                                "collected_info": {}, "asked_field_counts": {"full_name": 1}},
+                               extraction={"full_name": "Bella"})
+    check("Dec 5: greeting + intake together say 'I'm Claire' exactly once",
+          (hello + (named_turn.get("reply") or "")).count("I'm Claire") == 1)
+
+    # 6. A stale lead name, a denial, and "do you know who I am?".
+    lead = {"id": "l-1", "full_name": "lucas", "source": "chatbot", "lead_kind": "employer"}
+    known = ico._known_fields({"matched_lead": lead, "customer_name": "thomas phua"}, "new_hiring")
+    check("Dec 6: a stale lead name and the WhatsApp name are never used - the name is asked",
+          "full_name" not in known)
+    deny = await classify("Sorry I'm not Lucas", "Client: Hi\nYou: Thanks Lucas. What do you need?",
+                          matched_lead=lead, service_type="new_hiring")
+    check("Dec 6: 'Sorry I'm not Lucas' -> an apology and the name question, never 'Thanks not'",
+          deny.get("reply") == names.DENIAL_REPLY and deny["_route"] == _graph.END
+          and deny.get("name_removed") and bool(deny["_cleared"]))
+    check("Dec 6: ...'I'm not Lucas' is never read as a name",
+          ico.name_in_reply({"history_text": "You: May I know your name?",
+                             "incoming_text": "I'm not Lucas"}) is None)
+    who = await classify("Do you know who am I?", "Client: Sorry I'm not Lucas\nYou: " + names.DENIAL_REPLY,
+                         matched_lead=lead, name_removed="lucas", service_type="new_hiring")
+    check("Dec 6: 'Do you know who am I?' -> the honest answer",
+          who.get("reply") == names.WHO_REMOVED_REPLY.format(name="Lucas"))
+
+    # 7. Names that are not names; a name capitalised.
+    check("Dec 7: not / elderly / yes / ok / sure are never names; greta -> Greta",
+          [names.valid_client_name(w) for w in ("not", "elderly", "yes", "ok", "sure", "greta")]
+          == [None, None, None, None, None, "Greta"])
+    for word in ("not", "elderly", "yes"):
+        got = await collect({**base, "intent": "new_hiring", "service_type": "new_hiring",
+                             "incoming_text": word, "history_text": hello +
+                             "\nClient: I want to hire a helper\nYou: Got it. May I know your name?",
+                             "collected_info": {}, "asked_field_counts": {"full_name": 1}},
+                            extraction={"full_name": word})
+        check(f"Dec 7: '{word}' is not filed as the name, and no 'Thanks {word}'",
+              "full_name" not in (got.get("collected_info") or {})
+              and f"thanks {word}" not in (got.get("reply") or "").lower())
+
+    # 8. Thomas's intake message, then "all at once".
+    asked_need = {**base, "intent": "new_hiring", "service_type": "new_hiring", "question_style": "one",
+                  "collected_info": {"full_name": "Greta"}, "asked_field_counts": {"full_name": 1, "requirement": 1},
+                  "history_text": hello + "\nClient: greta\nYou: Thanks Greta. " + ico.INTAKE_HELP_QUESTION,
+                  "last_question": {"key": "requirement"}}
+    msg8 = await collect({**asked_need, "incoming_text": "Child care and house work"},
+                         extraction={"requirement": "childcare, general housework"})
+    want = ico.INTAKE_MESSAGE.format(name="Greta", empathy="", need="childcare and housework",
+                                     question="how many children you have and how old they are")
+    check("Dec 8: after 'Child care and house work', Thomas's message, word for word",
+          msg8.get("reply") == want)
+    hist8 = asked_need["history_text"] + "\nClient: Child care and house work\nYou: " + want
+    lst = await collect({**asked_need, "incoming_text": "all at once", "history_text": hist8,
+                         "collected_info": {"full_name": "Greta", "requirement": "childcare, general housework"},
+                         "asked_field_counts": {"full_name": 1, "requirement": 1, "children_detail": 1},
+                         "last_question": {"key": "children_detail", "text": want}})
+    body = lst.get("reply") or ""
+    missing = t.missing_fields("new_hiring", {"full_name": "Greta", "requirement": "childcare, general housework"})
+    check("Dec 8: 'all at once' -> the list, at once, with bedrooms/bathrooms and the pending question",
+          body.startswith(guards.QUESTION_LIST_HEADS[0]) and "bedrooms and bathrooms" in body
+          and "how many children" in body.lower())
+    check("Dec 8: ...and every unanswered field on it",
+          set(lst.get("missing_field_keys") or [])
+          == {f.key for f in missing} - {"first_time_hire"}  # filled from the records (no placement)
+          and all(k in (lst.get("asked_field_counts") or {}) for k in ("household", "home_size")))
+
+    # The live case: the home question (paired with bedrooms/bathrooms, asked
+    # once each, max_asks 1) was pending when the client asked for the list.
+    paired_q = "What type of home are you in? How many bedrooms and bathrooms are there?"
+    lst2 = await collect({**asked_need, "incoming_text": "can you send all the questions at once",
+                          "history_text": hist8 + "\nClient: 2 kids, 3 and 5\nYou: " + paired_q,
+                          "collected_info": {"full_name": "Greta", "requirement": "childcare, general housework",
+                                             "children_detail": "2, aged 3 and 5",
+                                             "household": "2 adults, 2 children"},
+                          "asked_field_counts": {"full_name": 1, "requirement": 1, "children_detail": 1,
+                                                 "household": 1, "home_type": 1, "home_size": 1},
+                          "last_question": {"key": "home_type", "partner": "home_size", "text": paired_q}})
+    check("Dec 8: ...the pending paired question (home type + bedrooms/bathrooms) is on the list",
+          (lst2.get("reply") or "").startswith(guards.QUESTION_LIST_HEADS[0])
+          and "bedrooms and bathrooms" in (lst2.get("reply") or "")
+          and "home_size" in (lst2.get("missing_field_keys") or []))
+
+    # 9. Never the same question three times.
+    third = await collect({**base, "intent": "new_hiring", "service_type": "new_hiring", "question_style": "one",
+                           "incoming_text": "hmm", "history_text": hello + "\nYou: What help?\nClient: hm\nYou: What help?",
+                           "collected_info": {"full_name": "Kay"},
+                           "asked_field_counts": {"full_name": 1, "requirement": 2},
+                           "last_question": {"key": "requirement"}})
+    check("Dec 9: asked twice without an answer -> offered to the team, the flow moves on",
+          (third.get("collected_info") or {}).get("requirement") == t.UNANSWERED
+          and (third.get("reply") or "").startswith(corrections.PASS_TO_TEAM)
+          and (third.get("last_question") or {}).get("key") != "requirement")
+
+    # 3 (corrections). "I don't need a new helper, nothing to do with hiring".
+    corr = await classify("I don't need a new helper, nothing to do with hiring", "",
+                          verdict={"intent": "new_hiring", "service_type": "new_hiring"},
+                          service_type="new_hiring")
+    check("Dec 3c: a correction drops the service, apologises once, asks what we can help with",
+          corr.get("reply") == f"{corrections.APOLOGY} {corrections.ASK_WHAT}"
+          and corr["_route"] == _graph.END and "new_hiring" in (corr.get("dropped_services") or []))
+    later = await classify("ok what about the documents", "", verdict={"intent": "new_hiring",
+                           "service_type": "new_hiring"}, dropped_services=["new_hiring", "replacement"])
+    check("Dec 3c: ...and its questions are not asked again", later.get("service_type") != "new_hiring")
+    back = await classify("I want to hire a helper after all", "", verdict={"intent": "new_hiring",
+                          "service_type": "new_hiring"}, dropped_services=["new_hiring", "replacement"])
+    check("Dec 3c: ...unless the client asks for it by name", back.get("service_type") == "new_hiring")
+
+
 async def main() -> int:
     for scenario in (scenario_defaults, scenario_receipt_chat_kind, scenario_ticket_closed,scenario_staff_then_okay, scenario_internal_number, scenario_quoted_reply,
                      scenario_ticket_picked_up, scenario_stale_intake, scenario_helper_rights,
@@ -3295,7 +3641,7 @@ async def main() -> int:
                      scenario_complaint_triage,
                      scenario_complaint_warm, scenario_complaint_name,
                      scenario_complaint_webhook,
-                     scenario_call_context):
+                     scenario_call_context, scenario_dec2026):
         try:
             await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name

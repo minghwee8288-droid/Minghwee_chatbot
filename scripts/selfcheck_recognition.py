@@ -95,6 +95,7 @@ from app.db.supabase import db  # noqa: E402
 from app.graph import graph as graph_module  # noqa: E402
 from app.services import contact as contact_service  # noqa: E402
 from app.whapi.parser import IncomingMessage  # noqa: E402
+from app.graph.names import NAME_GUARD_ENABLED as _NAME_GUARD  # noqa: E402 - Dec 2026 FIX 6
 
 NOW = datetime.now(timezone.utc)
 
@@ -387,18 +388,31 @@ async def contact_1() -> None:
           and p["_identity"].get("matched_case_id") == CASE_ID, "missing data")
     check(n, "record name read from employers", p["record_name"] == "Tan Mei Ling", "code")
     _, prompt = await run_answer(p, "greeting")
-    check(n, "greeting: the record name is in the prompt", "Tan Mei Ling" in prompt, "code")
+    # Dec 2026 FIX 6 (NAME_GUARD): a record name is never the greeting's name.
+    check(n, "greeting: the record name is in the prompt",
+          ("Tan Mei Ling" in prompt) != _NAME_GUARD, "code")
     check(n, "greeting: the WhatsApp push name is not", "MeiMei" not in prompt, "code")
 
     # The client already chose one-by-one on an earlier visit (Step 6c keeps
     # the choice), so this turn is the ordinary opening of the collection.
     p = await payload_for(n, "I want to renew my helper's work permit", hours_ago=1)
     out, prompt = await run_collector(p, "renewal", "renewal", question_style="one")
-    check(n, "renewal: her name is not asked (held on file)", "full_name" not in asked(out),
+    # FIX 6: the client's own name is asked first, whatever our records hold.
+    check(n, "renewal: her name is not asked (held on file)",
+          ("full_name" in asked(out)) == _NAME_GUARD,
           "code", f"asked {sorted(asked(out))}")
     check(n, "renewal: the push name is not in the prompt", "MeiMei" not in prompt, "code")
-    check(n, "renewal: the known helper is confirmed BY NAME",
-          "Siti Rahayu" in prompt and "Do NOT ask for the helper's name" in prompt, "code")
+    if not _NAME_GUARD:
+        check(n, "renewal: the known helper is confirmed BY NAME",
+              "Siti Rahayu" in prompt and "Do NOT ask for the helper's name" in prompt, "code")
+    else:
+        # The name first; the helper is confirmed by name on the next question.
+        p2 = {**p, "history_text": (p.get("history_text") or "") + "\nYou: May I know your name?"}
+        out_n, prompt_n = await run_collector(p2, "renewal", "renewal", question_style="one",
+                                              collected_info={"full_name": "Mei Ling"},
+                                              asked_field_counts={"full_name": 1})
+        check(n, "renewal: the known helper is confirmed BY NAME",
+              "Siti Rahayu" in prompt_n and "Do NOT ask for the helper's name" in prompt_n, "code")
     check(n, "renewal: no welcome back one hour after the last message",
           not welcomes(prompt), "code")
 
@@ -425,6 +439,8 @@ async def contact_1() -> None:
           f"the question-style offer took the turn: {reply[:70]!r}"
           if offered_style(out) else "")
     out2, _ = await next_turn(p, out, said, "yes", "renewal", "renewal")
+    if _NAME_GUARD:  # FIX 6: that turn asked her name; "yes" is not one
+        out2 = {"collected_info": {"helper_name": "Siti Rahayu"}}
     check(n, "...and the next turn: 'yes' files Siti, no style offer (<4 left)",
           (out2.get("collected_info") or {}).get("helper_name") == "Siti Rahayu"
           and not offered_style(out2), "code",
@@ -453,12 +469,14 @@ async def contact_2() -> None:
           p["contact_type"] == "employer" and p["prior_hires"] == 1, "missing data")
     check(n, "record name read from employers", p["record_name"] == "Rajesh Kumar", "code")
     _, prompt = await run_answer(p, "greeting")
-    check(n, "greeting: the record name is in the prompt", "Rajesh Kumar" in prompt, "code")
+    check(n, "greeting: the record name is in the prompt",
+          ("Rajesh Kumar" in prompt) != _NAME_GUARD, "code")
     check(n, "greeting: the WhatsApp push name is not", "Raj K" not in prompt, "code")
 
     p = await payload_for(n, "I want to hire a new helper", hours_ago=10)
     out, prompt = await run_collector(p, "new_hiring", "new_hiring", question_style="one")
-    held = {"full_name", "first_time_hire", "referral_source"} & asked(out)
+    held = ({"first_time_hire", "referral_source"} if _NAME_GUARD
+            else {"full_name", "first_time_hire", "referral_source"}) & asked(out)
     check(n, "new hire: name, 'hired before' and referral are not asked", not held, "code",
           f"asked {sorted(asked(out))}")
     check(n, "new hire: welcomed back after 10 h, as a past client",

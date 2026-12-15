@@ -82,6 +82,12 @@ def route_after_intent(state: ConversationState) -> str:
     if state.get("suppress_reply"):
         return END
 
+    # Dec 2026 (corrections, "I'm not Lucas", "do you know who I am?"): the
+    # classifier wrote the reply; nothing downstream runs. Never set with the
+    # switches off.
+    if state.get("end_turn"):
+        return END
+
     # A helper's complaint (Thomas's guidelines, 2 Nov 2026): ahead of everything,
     # including a parked topic. Off the switch this key is never set.
     if complaint_triage.in_flow(state):
@@ -615,6 +621,9 @@ _TURN_RESET: dict[str, Any] = {
     "reply_must_send": False,
     "extra_replies": [],
     "lead_replies": [],
+    # Dec 2026: a reply the classifier settled (a correction, a name denial).
+    "end_turn": False,
+    "apology_prefix": False,
 }
 
 
@@ -779,6 +788,20 @@ async def run_turn(thread_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         result["reply"] = guards.without_reintroduction(
             result["reply"], payload.get("history_text") or "", payload.get("incoming_text") or ""
         )
+    # Dec 2026 FIX 5: no second "I'm Claire" within 24 hours of the first.
+    if guards.INTRO_ONCE_ENABLED and result.get("reply"):
+        result["reply"] = guards.without_repeat_intro(
+            result["reply"], payload.get("claire_intro_hours"), payload.get("incoming_text") or ""
+        )
+    # Dec 2026 FIX 2: no option offered twice in one question.
+    if guards.NO_DUPLICATE_OPTIONS and result.get("reply"):
+        result["reply"] = guards.without_duplicate_options(result["reply"])
+    # Dec 2026 FIX 3: the client corrected us - one apology, then their request.
+    if result.get("apology_prefix") and result.get("reply"):
+        from app.graph import corrections as _corrections
+
+        if not result["reply"].lower().startswith(("sorry", "apolog")):
+            result["reply"] = f"{_corrections.APOLOGY} {result['reply']}"
     # Step 5 Batch C item 12: the urgent-request fee only when they asked for urgent.
     if (guards.CONDITIONAL_FEE_ONLY_IF_ASKED and result.get("reply")
             and result.get("service_type") == "home_leave"):

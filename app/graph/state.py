@@ -46,6 +46,16 @@ SERVICE_INTENTS = {
     # dispute_salary the same way, with the true key in captured_info.
     "complaint",
 }
+# Dec 2026 FIX 2: "send my helper home" with no replacement asked for is its own
+# service (SEND_BACK_INTENT_ENABLED). Absent with the switch off.
+SEND_BACK = "send_back"
+try:
+    from app.config import settings as _settings
+
+    if _settings.send_back_intent_enabled:
+        SERVICE_INTENTS.add(SEND_BACK)
+except Exception:  # noqa: BLE001 - state must import without settings
+    pass
 
 ENQUIRY_INTENTS = {"fee_enquiry", "salary_enquiry"}
 
@@ -110,6 +120,7 @@ def _last_write(_current: Any, new: Any) -> Any:
 
 
 RESET_KEY = "__reset__"
+CLEAR_KEY = "__clear__"
 
 
 def _merge_counts(current: dict | None, new: dict | None) -> dict:
@@ -152,7 +163,13 @@ def _merge_dict(current: dict | None, new: dict | None) -> dict:
     """
     incoming = dict(new or {})
     reset = bool(incoming.pop(RESET_KEY, False))
+    # Keys a node takes back (CLEAR_KEY): a name the client says is not theirs,
+    # or a required field re-opened for one last ask. Only the Dec 2026 fixes
+    # send it, so with their switches off nothing is ever removed this way.
+    cleared = incoming.pop(CLEAR_KEY, None) or []
     merged = {} if reset else dict(current or {})
+    for key in cleared:
+        merged.pop(key, None)
     for key, value in incoming.items():
         if value in (None, "", []):
             continue
@@ -395,6 +412,27 @@ class ConversationState(TypedDict, total=False):
     # We answered a helper's question and asked whether anything else worries her
     # ({"question", "answer"}), kept until she replies. Absent from _TURN_RESET.
     complaint_p4: dict[str, Any] | None
+
+    # --- Thomas's testing, 29 Nov - 15 Dec 2026 ---
+    # Services the client said they do not want ("I don't need a new helper"):
+    # never asked about again in this conversation (CORRECTION_GUARD). Absent
+    # from _TURN_RESET.
+    dropped_services: list[str]
+    # "I need to talk to Shirley": {"name", "ticket_number", "ticket_id",
+    # "asked"} until the client says what it is about (SPEAK_TO_STAFF). Absent
+    # from _TURN_RESET.
+    staff_request: dict[str, Any] | None
+    # A name the client said is not theirs ("I'm not Lucas"), so "do you know
+    # who I am?" is answered honestly (NAME_GUARD). Absent from _TURN_RESET.
+    name_removed: str | None
+    # A reply decided before retrieval (a correction, a name denial): the turn
+    # ends after the classifier. Per turn, in _TURN_RESET.
+    end_turn: bool
+    # The client corrected us: the reply opens with one apology. Per turn.
+    apology_prefix: bool
+    # Hours since Claire last introduced herself on this thread, set by the
+    # webhook each turn (INTRO_ONCE); None when she has not.
+    claire_intro_hours: float | None
 
     # --- Output ---
     reply: str

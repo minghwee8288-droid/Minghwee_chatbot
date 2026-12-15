@@ -378,6 +378,11 @@ EMPLOYER_LEAD_SERVICES = {
     "transfer_employer",
 }
 CANDIDATE_LEAD_SERVICES = {"candidate_new_hiring"}
+# Dec 2026 FIX 2: sending a helper home is an employer's enquiry, logged as a
+# lead like a replacement (interest_type 'replacement', the nearest allowed).
+if settings.send_back_intent_enabled:
+    EMPLOYER_LEAD_SERVICES.add("send_back")
+    _INTEREST_BY_SERVICE["send_back"] = "replacement"
 
 # 'transfer' is in neither set. It is the one service both sides of the table
 # ask about — a helper looking for a new employer, and an employer moving a
@@ -653,3 +658,31 @@ async def create_if_absent(
         )
         return {**created, "lead_table": table, "lead_kind": kind, "lead_existed": False}
     return None
+
+
+async def clear_bot_written_name(lead: dict[str, Any] | None, name: str) -> bool:
+    """Take back a name the BOT wrote onto a lead, when the client says it is
+    not theirs (Dec 2026 FIX 6, "I'm not Lucas"). Only a lead whose source is
+    the chatbot and whose name is that name; full_name is NOT NULL, so it goes
+    back to the placeholder a refused name already uses (fallback_name), which
+    the collector never reads as a name. Never raises."""
+    if not isinstance(lead, dict) or not lead.get("id"):
+        return False
+    if str(lead.get("source") or "").strip().lower() != "chatbot":
+        return False
+    held = str(lead.get("full_name") or "").strip().lower()
+    if not name or held != name.strip().lower():
+        return False
+    table = CANDIDATE_TABLE if lead.get("lead_kind") == CANDIDATE else EMPLOYER_TABLE
+    try:
+        await db.execute(
+            db.table(table)
+            .update({"full_name": fallback_name(str(lead.get("phone") or ""))})
+            .eq("id", lead["id"])
+        )
+        logger.info("Lead %s: the name the bot wrote was taken back at the client's word",
+                    lead.get("lead_number") or lead.get("id"))
+        return True
+    except Exception:  # noqa: BLE001 - a lead write must not cost the client their reply
+        logger.exception("Could not take back the bot-written name on lead %s", lead.get("id"))
+        return False

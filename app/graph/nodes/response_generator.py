@@ -127,7 +127,10 @@ async def call_follow_up_greeting(state: ConversationState) -> str:
 
 def greeting_back(record_name: str | None) -> str:
     """The greeting, with their own name when our records hold one."""
-    first = (record_name or "").strip().split()
+    # Dec 2026 FIX 6 (NAME_GUARD): never a name from our records in a greeting.
+    from app.graph.names import NAME_GUARD_ENABLED
+
+    first = ("" if NAME_GUARD_ENABLED else (record_name or "")).strip().split()
     # "Hi Ratna, good to hear from you" - the comma belongs to the sentence,
     # not to the name, or it arrives as "Hi, Ratna, good to hear from you".
     return GREETING_BACK.format(name=(" " + first[0]) if first else "")

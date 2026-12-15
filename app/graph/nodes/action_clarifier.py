@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from app.graph import clarify
+from app.graph import clarify, staff
 from app.graph.guards import claire_has_spoken
 from app.graph.reference import add_reference
 from app.graph.state import ConversationState, effective_contact_type
@@ -68,6 +68,33 @@ async def action_clarifier(state: ConversationState) -> dict[str, Any]:
         }
 
     kind = state.get("clarify_action") or "document"
+    # Dec 2026 FIX 4: "I need to talk to Shirley" - one question, one ticket,
+    # no intake; then what it is about goes on that ticket (app/graph/staff.py).
+    if kind == "staff":
+        pending = state.get("staff_request") or {}
+        name = pending.get("name")
+        intro = "" if claire_has_spoken(history) else _INTRO
+        logger.info("Conversation %s: request to speak to %s - raising a ticket",
+                    state.get("conversation_id"), name or "our team")
+        return {"pending_action": None, "action_summary": staff.summary(name, message),
+                "needs_handover": True, "handover_reason": "client_requested",
+                "reply": intro + staff.ask_reply(name)}
+    if kind == "staff_reason":
+        pending = dict(state.get("staff_request") or {})
+        name = pending.get("name")
+        ticket_id, number = pending.get("ticket_id"), pending.get("ticket_number")
+        reply = staff.noted_reply(name)
+        if ticket_id:
+            await ticket_service.set_captured_fields(ticket_id, {"reason": message[:500]})
+            await ticket_service.add_follow_up(ticket_id, f"What it is about: {message}")
+            logger.info("Conversation %s: the reason for speaking to %s saved on %s",
+                        state.get("conversation_id"), name or "our team", number)
+            return {"staff_request": None, "needs_handover": False,
+                    "reply": add_reference(reply, number, history)}
+        # The first ticket did not go in: raise it now, with the reason on it.
+        return {"staff_request": {**pending, "reason": message[:500]},
+                "action_summary": staff.summary(name, message),
+                "needs_handover": True, "handover_reason": "client_requested", "reply": reply}
     if kind == "call" and clarify.CALL_REQUEST_DIRECT:
         # A call request (clarify.CALL_REQUEST_DIRECT, 2026-10-29): never a
         # question first, never a topic name. On the open ticket when there is

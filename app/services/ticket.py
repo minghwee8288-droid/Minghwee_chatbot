@@ -635,6 +635,16 @@ NOT_YES_NO_KEYS: frozenset[str] = frozenset(
 )
 
 
+# Dec 2026 FIX 1. False = the question as it was.
+HOUSEHOLD_Q_V2_ENABLED = settings.household_q_v2_enabled
+HOUSEHOLD_QUESTION = (
+    "How many people live in your household? Please specify whether they are adults, "
+    "elderly parents and/or children."
+    if HOUSEHOLD_Q_V2_ENABLED
+    else "How many people live in your household, and who are they - "
+    "for example adults, elderly parents, and children?"
+)
+
 SERVICE_FIELDS: dict[str, list[Field]] = {
     # §2 — employer lead flow.
     #
@@ -722,8 +732,9 @@ SERVICE_FIELDS: dict[str, list[Field]] = {
             # one - a household of seven was shown "5-6" as the top choice
             # (2026-09-08, fixed then by naming all four, which is what they
             # have now asked to remove). A plain question takes any number.
-            "How many people live in your household, and who are they - "
-            "for example adults, elderly parents, and children?",
+            # Dec 2026 FIX 1 (HOUSEHOLD_Q_V2_ENABLED), Thomas's wording,
+            # approved: "'who they are' does not sound nice" (29 Nov 2026).
+            HOUSEHOLD_QUESTION,
             max_asks=2,
             group="their household",
         ),
@@ -3954,3 +3965,44 @@ def summarize(service_type: str | None, captured: dict[str, Any]) -> str:
         if str(value or "").strip()
     ]
     return "; ".join(parts) or "no details captured"
+
+
+# --- Dec 2026 FIX 2: sending a helper home without a replacement -------------
+# (app/graph/send_back.py, SEND_BACK_INTENT_ENABLED). Its own service so its
+# ticket topic never collides with a replacement's, filed under 'replacement'
+# (the nearest of the eleven) with the true key in captured_info, like
+# transfer_employer. Only the essentials: the client's name, the helper's name
+# if we do not have it, and her intended last day. Nothing about a replacement,
+# a new helper or a start date. Absent with the switch off.
+SEND_BACK = "send_back"
+if settings.send_back_intent_enabled:
+    SERVICE_FIELDS[SEND_BACK] = [
+        Field("full_name", "name", "May I know your name?", max_asks=2, group="who they are"),
+        Field("helper_name", "helper's name", "May I know your helper's name?", max_asks=2),
+        Field(
+            "last_day",
+            "her intended last day with them",
+            "When would you like her last day with you to be?",
+            max_asks=2,
+        ),
+    ]
+    SERVICE_LABELS[SEND_BACK] = "sending their helper home"
+    SERVICE_SUMMARIES[SEND_BACK] = "wants to send their current helper home, without a replacement"
+    TICKET_SERVICE_FALLBACK[SEND_BACK] = "replacement"
+    NAME_FROM_RECORD_ONLY = NAME_FROM_RECORD_ONLY | {SEND_BACK}
+    _DETAIL_LABELS.setdefault("last_day", "Her last day")
+
+
+async def set_captured_fields(ticket_id: str | None, fields: dict[str, Any]) -> None:
+    """Put top-level keys on a ticket's captured_info (Dec 2026 FIX 4: the
+    staff member asked for, and why). Never raises."""
+    if not ticket_id or not fields:
+        return
+    try:
+        row = await db.select_one(TABLE, "captured_info", id=ticket_id)
+        if row is None:
+            return
+        info = {**dict(row.get("captured_info") or {}), **fields}
+        await db.update(TABLE, {"captured_info": info}, id=ticket_id)
+    except Exception:  # noqa: BLE001 - a logging failure must not cost the reply
+        logger.exception("Could not update captured_info on ticket %s", ticket_id)
