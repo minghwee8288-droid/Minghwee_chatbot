@@ -100,6 +100,29 @@ def picks_replacement(message: str) -> bool:
     return bool(_WANTS_NEW.search(message or "")) and not _NO_NEW.search(message or "")
 
 
+# Live on eb10b39 (16 Dec 2026): mid send-back, the client's bare name "greta"
+# came back from the model as home_leave (0.94) and the send-back was cleared.
+# While a send-back is being collected the model's word alone never moves it to
+# a home leave; the client has to say she is coming back.
+_COMING_BACK = re.compile(
+    r"\bhome\s+leave\b|\bholiday\b|\bvacation\b"
+    r"|\b(?:come|coming|be)\s+back\b"
+    r"|\breturn(?:ing)?\s+(?:to\s+(?:work|us|singapore)|after)\b"
+    r"|\bnot\s+(?:for\s+good|permanent(?:ly)?)\b|\bonly\s+temporar",
+    re.IGNORECASE,
+)
+_NOT_COMING_BACK = re.compile(
+    r"(?:\b(?:won'?t|wont|will\s+not|not|never)|n't)\s+(?:be\s+)?(?:com(?:e|ing)\s+back|back|return)",
+    re.IGNORECASE,
+)
+
+
+def changes_to_home_leave(message: str) -> bool:
+    """The client says the helper is coming back: a home leave, not a send-back."""
+    text = message or ""
+    return bool(_COMING_BACK.search(text)) and not _NOT_COMING_BACK.search(text)
+
+
 # --- What the client is told. PENDING THOMAS APPROVAL, all but CLARIFY_QUESTION
 # (his wording, word for word). ---------------------------------------------
 CLARIFY_QUESTION = "Would you like a replacement helper, or just to send her home?"

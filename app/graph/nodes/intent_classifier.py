@@ -1158,6 +1158,11 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
         and active_service not in (state.get("blocked_topics") or {})
         and not _named_service(message)
         and answering_our_question(state.get("history_text") or "", message)
+        # A send-back the client clearly turns into a home leave or a
+        # replacement ("she'll come back after a holiday") is a real switch.
+        and not (_send_back.SEND_BACK_INTENT_ENABLED and active_service == _send_back.SEND_BACK
+                 and ((service_type == "home_leave" and _send_back.changes_to_home_leave(message))
+                      or (service_type == "replacement" and _send_back.picks_replacement(message))))
     ):
         logger.info(
             "Conversation %s: %r is an answer to our own question - keeping %s "
@@ -1793,10 +1798,20 @@ def _after_the_model(
         elif kind == "unclear" and "send_back_asked" not in (state.get("flagged_once") or []):
             update.update({"end_turn": True, "reply": _send_back.CLARIFY_QUESTION,
                            "flagged_once": ["send_back_asked"]})
-        elif (active_service == _send_back.SEND_BACK
-              and service_type in {"replacement", "new_hiring"}
-              and not _send_back.picks_replacement(message)):
-            intent = service_type = _send_back.SEND_BACK
+        elif (_send_back.SEND_BACK in (active_service, state.get("collected_service"))
+              and service_type in {"replacement", "new_hiring", "home_leave"}):
+            # A send-back in progress is held in the bot's own state
+            # (service_type / collected_service on the checkpoint), never the
+            # portal's column, which has no send_back value. The model's word
+            # alone does not move it: live on eb10b39, "greta" (the client's
+            # name) came back home_leave 0.94 and the send-back was cleared.
+            switches = (_send_back.changes_to_home_leave(message) if service_type == "home_leave"
+                        else _send_back.picks_replacement(message))
+            if not switches:
+                if service_type != _send_back.SEND_BACK:
+                    logger.info("Conversation %s: send-back in progress - model said %r, held",
+                                state.get("conversation_id"), service_type)
+                intent = service_type = _send_back.SEND_BACK
 
     # FIX 3: "I don't need X" - X is dropped for the rest of the conversation.
     if _corrections.CORRECTION_GUARD_ENABLED and not update.get("end_turn"):

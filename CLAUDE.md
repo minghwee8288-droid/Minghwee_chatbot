@@ -802,6 +802,7 @@ because the lead is opened early and the ticket is created much later.
 | A request to speak to someone is its own ticket topic | `ticket.SPEAK_TO_STAFF` / `staff_description` / `is_staff_ticket` + `ticket_creator` + `action_clarifier` (`SPEAK_TO_STAFF_ENABLED`) | Live 16 Dec (CB-2026-0332): filed as a case enquiry, stored `transfer`, blocking case questions, described "asking about their existing case" on a number with none. Now topic `speak_to_staff` (no classification computes it, so it blocks nothing), stored under `fee_enquiry` whatever the conversation's service (`_ALWAYS_FALLBACK`), never folded into another ticket or folded into, described "Client asked to speak to <Name>. Reason: <their words>." Assignment unchanged. |
 | Claire introduces herself on every fixed first reply | `intent_classifier._with_intro` + `info_collector._send_back_reply` | Live 16 Dec: the send-back opening on a cleared chat had no introduction. A fixed reply from the Dec 2026 paths (send-back, its clarifying question, a correction, a name answer) gets "Hi, I'm Claire, Ming Hwee's AI assistant." when Claire has not spoken yet. Under each path's own switch. |
 | On a send-back, an unanswered question is asked again before the next | `info_collector` (`not_an_answer` exception) + `send_back.REASK` (`SEND_BACK_INTENT_ENABLED`) | Live 16 Dec: "i do not need her anymore" to the name question moved on to the helper's name (`NO_QUESTION_TWICE`, 3+ words), and the name came a turn later. On send-back only, it is asked again in other words; the third ask still goes to the team. Other flows keep `NO_QUESTION_TWICE`. |
+| A send-back in progress is never switched by the model's word alone | `intent_classifier._after_the_model` + `send_back.changes_to_home_leave` (`SEND_BACK_INTENT_ENABLED`) | Live on eb10b39: the client's name "greta" came back `home_leave` (0.94; 0.97-0.99 replayed) and the collector cleared the send-back ("To arrange the home leave...", "which country is Jane from?"). The answer-to-our-question rule did not hold it because `last_bot_line` reads a message's FIRST line, and the multi-line re-ask's first line has no "?". While `service_type` or `collected_service` (the bot's own checkpoint, never the portal column, which drops `send_back`) is send_back, a model `home_leave`, `replacement` or `new_hiring` is held unless the client says she is coming back (home leave, holiday, "come back", not "won't come back") or asks for a new helper; that clear switch also gets past the answer rule. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1222,7 +1223,9 @@ Easy to get wrong:
   Live test of 16 Dec (built 2026-12-16): the fixes sit behind the switches above, plus one new
   setting, `ACK_REASK_ENABLED` (default true; `false` = a bare "ok" is silent whatever is
   pending, as before). Verified: every switch off = the baseline replays (27, the five live
-  chats included) and all 265 smoke states, byte for byte.
+  chats included) and all 265 smoke states, byte for byte. The send-back hold of the same
+  day (a model `home_leave` never ends a send-back in progress) is under
+  `SEND_BACK_INTENT_ENABLED`; no new setting.
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2233,6 +2236,12 @@ Ordered by what will hurt first.
     finds the lead the bot opened. The bot writes neither wrongly, so nothing changed.
     CB-2026-0331 and 0332 were removed by the test's Clear chat and could not be read.
     (f) `NO_QUESTION_TWICE` still moves on after a 3+-word non-answer outside send-back.
+    (g) Fixed the same day: send-back became home leave on the name turn (section 5). Checked
+    and NOT a hole: the staff ticket is stored `fee_enquiry`, but both topic maps key on
+    `captured_info.topic_key` (`speak_to_staff`), and `ticket_creator` never writes the stored
+    value into the bot's `service_type`, so no later turn is steered into a fee flow; a real fee
+    question is answered, not held. The "Dropping service_type='send_back'" log line is the
+    portal column only: the bot never reads that column back.
 
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
@@ -2690,6 +2699,22 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-16** - **A send-back no longer becomes a home leave on the name turn**
+  (`SEND_BACK_INTENT_ENABLED`). Live on eb10b39, cleared chat: "send back my helper" ->
+  send_back, "i do not need her anymore" -> the name re-asked, "greta" -> the model said
+  `home_leave` (0.94) -> "switched from send_back to home_leave", "Thanks, Greta. To arrange the
+  home leave..." -> "jane" -> "which country is Jane from?". Cause: the send-back override needs
+  send-back words in the message, its hold covered only replacement/new_hiring, and the general
+  answer rule missed the turn because `last_bot_line` reads only the first line of our multi-line
+  re-ask, which has no "?". Fix in section 5. The portal column was not the cause: the bot keeps
+  the service on its checkpoint and never reads the column. Speak-to-staff checked, no hole
+  (section 9.60 g). Verified: `selfcheck_golive` 475 -> 490 (the chain, red on eb10b39 then
+  green, plus switch and stay controls and the staff checks); other suites unchanged (802 / 963
+  / 47 / 244 by the dd49015 count). Switches off = the dd49015 baseline, on = eb10b39 (27 replays,
+  265 smoke states). The chain replayed offline (eb10b39 reproduces the live replies) and against
+  the real model, 2 runs, held to the last-day question; the real model called "greta"
+  `home_leave` 4 of 4 (0.97-0.99). No production reads or writes.
 
 - **2026-12-16** - **Fixes from the live WhatsApp test of dd49015.** Each root cause was
   reproduced offline first:

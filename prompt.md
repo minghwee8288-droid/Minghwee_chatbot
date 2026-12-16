@@ -3873,3 +3873,10 @@ Could I have your name, please?
 Could I have your helper's name, please?
 When would you like her to finish working with you?
 ```
+
+A send-back stays a send-back while it is being collected, whatever the model calls
+the next answer. Live on the release above, the client's name ("greta") was read as
+a home leave and the next questions were about one. Now the conversation moves to a
+home leave only when the client says she is coming back ("she'll come back after a
+holiday", "it's just a home leave"), and to a replacement only when they ask for a
+new helper. "She won't come back" stays a send-back. No wording changed.

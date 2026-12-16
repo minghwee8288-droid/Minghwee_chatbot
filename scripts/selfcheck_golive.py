@@ -23,7 +23,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -3779,6 +3779,72 @@ async def scenario_dec2026() -> None:
     check("Live 7: correction -> 'Sorry about that. What can I help you with?', then the renewal",
           c1.get("reply") == f"{corrections.APOLOGY} {corrections.ASK_WHAT}"
           and c2.get("service_type") == "renewal" and c2["_route"] == "rag_retriever")
+
+    # L8. Live on eb10b39, cleared chat: send-back became home leave on the name
+    # turn. The model returned home_leave (0.94) for "greta"; nothing held the
+    # send-back, the collector cleared it and asked about a home leave.
+    home = {"intent": "home_leave", "service_type": "home_leave", "confidence": 0.94}
+    s8a = await classify("hi i would like to send back my helper", "",
+                         verdict={"intent": "replacement", "service_type": "replacement"})
+    check("Live 8: 'hi i would like to send back my helper' -> send_back",
+          s8a.get("service_type") == "send_back")
+    s8b = await classify("i do not need her anymore", hist5, verdict=home,
+                         service_type="send_back", collected_service="send_back")
+    check("Live 8: ...'i do not need her anymore' stays send_back",
+          s8b.get("service_type") == "send_back")
+    hist8 = hist5 + "\nClient: i do not need her anymore\nYou: " + r5
+    s8c = await classify("greta", hist8, verdict=home,
+                         service_type="send_back", collected_service="send_back")
+    check("Live 8: ...'greta' with the model saying home_leave (0.94) stays send_back",
+          s8c.get("service_type") == "send_back" and s8c.get("intent") == "send_back")
+    sb3 = await collect({**base, "intent": s8c.get("intent"), "service_type": s8c.get("service_type"),
+                         "collected_service": "send_back", "incoming_text": "greta",
+                         "history_text": hist8, "collected_info": {},
+                         "asked_field_counts": {"full_name": 2},
+                         "last_question": {"key": "full_name", "text": r5}},
+                        extraction={"full_name": "Greta"})
+    r8 = sb3.get("reply") or ""
+    check("Live 8: ...the answers are kept and the helper's name is asked, never 'the home leave'",
+          (sb3.get("collected_info") or {}).get("full_name") == "Greta"
+          and "home leave" not in r8.lower() and (sb3.get("last_question") or {}).get("key") == "helper_name")
+    hist8b = hist8 + "\nClient: greta\nYou: " + r8
+    s8d = await classify("jane", hist8b, verdict=home,
+                         service_type="send_back", collected_service="send_back")
+    sb4 = await collect({**base, "intent": s8d.get("intent"), "service_type": s8d.get("service_type"),
+                         "collected_service": "send_back", "incoming_text": "jane",
+                         "history_text": hist8b, "collected_info": {"full_name": "Greta"},
+                         "asked_field_counts": {"full_name": 2, "helper_name": 1},
+                         "last_question": {"key": "helper_name", "text": r8}},
+                        extraction={"helper_name": "Jane"})
+    r8b = sb4.get("reply") or ""
+    check("Live 8: ...'jane' stays send_back and asks her last day, never 'which country is Jane from?'",
+          s8d.get("service_type") == "send_back" and "country" not in r8b.lower()
+          and (sb4.get("last_question") or {}).get("key") == "last_day")
+    for text, want in (("actually she will come back, it's just a home leave", "home_leave"),
+                       ("actually she'll come back after a holiday", "home_leave"),
+                       ("actually I want a replacement", "replacement")):
+        v = {"intent": want, "service_type": want, "confidence": 0.9}
+        sw8 = await classify(text, hist8b, verdict=v, service_type="send_back", collected_service="send_back")
+        check(f"Live 8: ...but '{text}' does switch to {want}", sw8.get("service_type") == want)
+    for text in ("she won't come back", "she isn't coming back", "she is not coming back, no holiday",
+                 "end of this month"):
+        st8 = await classify(text, hist8b, verdict=home, service_type="send_back", collected_service="send_back")
+        check(f"Live 8: ...while '{text}' stays send_back", st8.get("service_type") == "send_back")
+    # The staff ticket is stored under fee_enquiry: no later turn may be steered into a fee flow by it.
+    plain = await classify("ok thanks", hist4, verdict={"intent": "other", "service_type": None},
+                           blocked_topics={"speak_to_staff": staff_row})
+    with patch.object(t.db, "table", new=lambda *_a: MagicMock()), \
+         patch.object(t.db, "execute", new=AsyncMock(return_value=SimpleNamespace(data=[staff_row]))):
+        st_topics = await t.open_topics_for_conversation(9)
+    check("Live 8: a staff ticket (stored fee_enquiry) is parked as speak_to_staff, never fee_enquiry",
+          set(st_topics) == {"speak_to_staff"})
+    check("Live 8: ...and never makes a later turn a fee enquiry",
+          plain.get("service_type") != "fee_enquiry" and plain["_route"] != "blocked_topic_responder")
+    fee = await classify("how much is the fee for a new hire?", hist4,
+                         verdict={"intent": "fee_enquiry", "service_type": "new_hiring"},
+                         blocked_topics={"speak_to_staff": staff_row})
+    check("Live 8: ...and a real fee question after it is answered, not held by the staff ticket",
+          fee["_route"] != "blocked_topic_responder")
 
 
 async def main() -> int:
