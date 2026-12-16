@@ -13,6 +13,7 @@ from app.graph.closure import is_closing, is_pure_acknowledgement, needs_no_repl
 from app.graph.guards import (
     answering_our_question,
     asks_own_helper_rights,
+    claire_has_spoken,
     confirms_being_a_helper,
     greeting_only,
     last_bot_line,
@@ -867,6 +868,13 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     # a reply. The active service, collected fields and ask counts all live on
     # the checkpoint and are untouched, so the flow resumes exactly where it was
     # the moment the client says something real again.
+    # Live, 16 Dec 2026: "ok" to "May I know your name?" was read as a sign-off
+    # and left unanswered, so the conversation stopped. With our question still
+    # pending it is asked again (ACK_REASK_ENABLED); every other silence stays.
+    reask = _ack_reask(state, message)
+    if reask is not None:
+        return reask
+
     if needs_no_reply(message, history_text=state.get("history_text") or ""):
         logger.info(
             "Conversation %s: %r needs no reply — staying silent",
@@ -899,7 +907,7 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     # own switch; with them off this returns None and nothing here runs.
     early = await _before_the_model(state, message)
     if early is not None:
-        return early
+        return _with_intro(state, early)
 
     # Started before the classifier and awaited after it (Step 3, above).
     harm_check = (
@@ -1491,7 +1499,7 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
 
     if answer_only:
         update["answer_only"] = True
-    update.update(dec_update)
+    update.update(_with_intro(state, dec_update))
 
     if HUMAN_REQUEST_PATTERNS.search(message):
         # Honour it silently: no announcement, the bot simply steps aside.
@@ -1592,7 +1600,10 @@ def _given_in_chat(state: ConversationState) -> str:
 async def _name_question(state: ConversationState, message: str) -> dict[str, Any] | None:
     """'I'm not Lucas' / 'Do you know who I am?' - answered, honestly, here."""
     held = _held_names(state)
-    denied = _names.denied_name(message, held)
+    last_q = state.get("last_question") if isinstance(state.get("last_question"), dict) else {}
+    name_pending = (last_q.get("key") == "full_name"
+                    and not str((state.get("collected_info") or {}).get("full_name") or "").strip())
+    denied = _names.denied_name(message, held, name_pending=name_pending)
     asked_who = _names.asks_who_i_am(message)
     if denied is None and not asked_who:
         return None
@@ -1611,7 +1622,9 @@ async def _name_question(state: ConversationState, message: str) -> dict[str, An
     }
     removed = ""
     if denied is not None:
-        removed = denied or collected_name or stale
+        # A name we never held (a cleared chat) has nothing to take back, and
+        # "I had the name ... saved" would then be untrue.
+        removed = ("" if denied and denied not in held else denied or collected_name or stale)
         reply = _names.DENIAL_REPLY
         reason = "the client said the name we used is not theirs"
     elif given and not (state.get("name_removed") and given.lower() == str(state.get("name_removed")).lower()):
@@ -1643,6 +1656,77 @@ async def _name_question(state: ConversationState, message: str) -> dict[str, An
             update["collected_info"] = {"__clear__": ["full_name"]}
     logger.info("Conversation %s: %s", state.get("conversation_id"), reason)
     return {**update, "reply": reply, "intent_reasoning": reason}
+
+
+ACK_REASK_ENABLED = settings.ack_reask_enabled
+_INTRO = "Hi, I'm Claire, Ming Hwee's AI assistant. "
+
+
+def _with_intro(state: ConversationState, update: dict[str, Any]) -> dict[str, Any]:
+    """A fixed reply decided here (the Dec 2026 send-back question, a name
+    answer, a correction) introduces Claire when it is her first message in
+    the conversation, as every other first reply does (live, 16 Dec 2026: the
+    send-back opening went out with no introduction). Only for those fixed
+    paths, which each sit behind their own switch."""
+    reply = str(update.get("reply") or "")
+    if (not update.get("end_turn") or not reply.strip() or reply.startswith(_INTRO.strip())
+            or claire_has_spoken(state.get("history_text") or "")):
+        return update
+    return {**update, "reply": _INTRO + reply}
+_SPEAKER = ("You:", "Client:", "Agent:")
+
+
+def _last_speaker_line(history_text: str) -> str:
+    for line in reversed((history_text or "").splitlines()):
+        if line.startswith(_SPEAKER):
+            return line
+    return ""
+
+
+def _ack_reask(state: ConversationState, message: str) -> dict[str, Any] | None:
+    """A bare acknowledgement ("ok", "sure", "k") while our own question is the
+    last thing in the chat: the question again, not silence. It counts as an
+    ask, so a second "ok" reaches the collector, where the never-three-times
+    rule (CORRECTION_GUARD_ENABLED) passes the question to the team. Silent as
+    before after a staff message, a closing or a handover - our pending
+    question is then not the last line - and with no question pending."""
+    if not ACK_REASK_ENABLED or not is_pure_acknowledgement(message):
+        return None
+    # A bare yes or no after our question was never silenced: it already goes
+    # to the collector as an answer (closure.needs_no_reply), so it is left there.
+    if not needs_no_reply(message, history_text=state.get("history_text") or ""):
+        return None
+    last_q = state.get("last_question") if isinstance(state.get("last_question"), dict) else {}
+    key = last_q.get("key")
+    service = state.get("service_type")
+    if (not key or last_q.get("lines") or not service
+            or state.get("collected_service") != service):
+        return None
+    if str((state.get("collected_info") or {}).get(key) or "").strip():
+        return None
+    fields = {f.key: f for f in ticket_service.fields_for(service)}
+    field = fields.get(key)
+    first = str(last_q.get("text") or "").strip().splitlines()
+    line = _last_speaker_line(state.get("history_text") or "")
+    if (field is None or not first or not line.startswith("You:")
+            or first[0].strip()[:60] not in line):
+        return None
+    base = {"intent": state.get("intent") or service, "service_type": service,
+            "intent_confidence": 1.0}
+    asked = int((state.get("asked_field_counts") or {}).get(key, 0) or 0)
+    if asked >= 2:
+        logger.info("Conversation %s: %r to '%s', asked twice already - to the collector",
+                    state.get("conversation_id"), message[:30], key)
+        return {**base, "intent_reasoning": "an acknowledgement to a question asked twice"}
+    partner = fields.get(last_q.get("partner") or "")
+    question = f"{field.question} {partner.question}" if partner else field.question
+    logger.info("Conversation %s: %r with '%s' pending - asking it again",
+                state.get("conversation_id"), message[:30], key)
+    counts = {key: 1, **({partner.key: 1} if partner else {})}
+    return {**base, "end_turn": True, "reply": question,
+            "asked_field_counts": counts,
+            "last_question": {**last_q, "text": question},
+            "intent_reasoning": "an acknowledgement with our question pending - asked again"}
 
 
 def _awaiting_staff_reason(state: ConversationState) -> dict[str, Any] | None:

@@ -86,6 +86,11 @@ async def action_clarifier(state: ConversationState) -> dict[str, Any]:
         reply = staff.noted_reply(name)
         if ticket_id:
             await ticket_service.set_captured_fields(ticket_id, {"reason": message[:500]})
+            # The description says who and why (live, 16 Dec 2026: it said
+            # "asking about their existing case" on a number with no case).
+            if ticket_service.SPEAK_TO_STAFF in ticket_service.TICKET_SERVICE_FALLBACK:
+                await ticket_service.set_description(
+                    ticket_id, ticket_service.staff_description(name, message))
             await ticket_service.add_follow_up(ticket_id, f"What it is about: {message}")
             logger.info("Conversation %s: the reason for speaking to %s saved on %s",
                         state.get("conversation_id"), name or "our team", number)

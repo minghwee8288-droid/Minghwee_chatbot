@@ -1916,6 +1916,11 @@ def _third_party_contacts() -> set[str]:
     return _THIRD_PARTY_CONTACTS | ({"employer"} if THIRD_PARTY_EMPLOYER_RELAY else set())
 
 
+# Topics whose substitute never borrows the conversation's service: a request
+# to speak to someone is not about whatever was being collected.
+_ALWAYS_FALLBACK: set[str] = set()
+
+
 def _storable_service(service_type: str, conversation: dict[str, Any]) -> tuple[str, str | None]:
     """(value to store, true type when it had to be substituted)."""
     if service_type in TICKET_SERVICE_TYPES:
@@ -1923,7 +1928,7 @@ def _storable_service(service_type: str, conversation: dict[str, Any]) -> tuple[
     active = conversation.get("service_type")
     substitute = (
         active
-        if active in TICKET_SERVICE_TYPES
+        if active in TICKET_SERVICE_TYPES and service_type not in _ALWAYS_FALLBACK
         else TICKET_SERVICE_FALLBACK.get(service_type, "transfer")
     )
     logger.warning(
@@ -3699,6 +3704,7 @@ async def pick_ticket_to_update(
         t
         for t in open_tickets.values()
         if t.get("id") and primary_service_type(t) not in ALWAYS_SEPARATE
+        and not is_staff_ticket(t)
     ]
     if not candidates:
         return None
@@ -3991,6 +3997,46 @@ if settings.send_back_intent_enabled:
     TICKET_SERVICE_FALLBACK[SEND_BACK] = "replacement"
     NAME_FROM_RECORD_ONLY = NAME_FROM_RECORD_ONLY | {SEND_BACK}
     _DETAIL_LABELS.setdefault("last_day", "Her last day")
+
+
+# --- Live test of 16 Dec 2026: "I need to talk to Shirley" is its own topic --
+# (SPEAK_TO_STAFF_ENABLED). It rode the clarified-action path, so the ticket was
+# raised as a case enquiry: stored as 'transfer' (the case-enquiry substitute),
+# blocking every later case question, described "Client is asking about their
+# existing case. In their words: ..." on a number with no case (CB-2026-0332).
+# Now its own topic key, which no classification ever computes, so it blocks
+# nothing; never folded into another ticket and never folded into; stored under
+# the most neutral of the eleven allowed values (an enquiry, not a sale), with
+# the true topic in captured_info.topic_key, which is what the portal shows as
+# "Filed as a substitute". Absent with the switch off.
+SPEAK_TO_STAFF = "speak_to_staff"
+if settings.speak_to_staff_enabled:
+    SERVICE_LABELS[SPEAK_TO_STAFF] = "speaking to a member of our team"
+    SERVICE_SUMMARIES[SPEAK_TO_STAFF] = "asked to speak to a member of our team"
+    TICKET_SERVICE_FALLBACK[SPEAK_TO_STAFF] = "fee_enquiry"
+    _ALWAYS_FALLBACK.add(SPEAK_TO_STAFF)
+
+
+def staff_description(name: str | None, reason: str | None = None) -> str:
+    """'Client asked to speak to Shirley. Reason: about my refund.'"""
+    text = f"Client asked to speak to {name or 'our team'}."
+    said = " ".join(str(reason or "").split()).strip().rstrip(".!")
+    return f"{text} Reason: {said}." if said else text
+
+
+async def set_description(ticket_id: str | None, description: str) -> None:
+    """Replace a ticket's description. Never raises."""
+    if not ticket_id or not description:
+        return
+    try:
+        await db.update(TABLE, {"description": description}, id=ticket_id)
+    except Exception:  # noqa: BLE001 - a description write must not cost the reply
+        logger.exception("Could not update the description on ticket %s", ticket_id)
+
+
+def is_staff_ticket(row: dict[str, Any] | None) -> bool:
+    return bool(settings.speak_to_staff_enabled
+                and ((row or {}).get("captured_info") or {}).get("topic_key") == SPEAK_TO_STAFF)
 
 
 async def set_captured_fields(ticket_id: str | None, fields: dict[str, Any]) -> None:

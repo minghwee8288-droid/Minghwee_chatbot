@@ -359,6 +359,9 @@ class Settings(BaseSettings):
     name_guard_enabled: bool = True
     intake_msg_v2_enabled: bool = True
     all_at_once_fix_enabled: bool = True
+    # Live test of 16 Dec 2026: a bare "ok" while our question is pending gets
+    # the question again instead of silence. False = silence, as before.
+    ack_reask_enabled: bool = True
 
     # The WhatsApp Business app can send greeting and away messages by itself.
     # They arrive as outbound messages the bot did not send, which the agent

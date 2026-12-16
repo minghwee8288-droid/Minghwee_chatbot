@@ -3450,7 +3450,9 @@ async def scenario_dec2026() -> None:
           and t.TICKET_SERVICE_FALLBACK.get("send_back") == "replacement")
     unclear = await classify("my helper wants to go home", verdict=rep)
     check("Dec 2: unclear -> asked once, in Thomas's words",
-          unclear.get("reply") == send_back.CLARIFY_QUESTION and unclear["_route"] == _graph.END)
+          # its first message, so Claire introduces herself first (live, 16 Dec)
+          (unclear.get("reply") or "").endswith(send_back.CLARIFY_QUESTION)
+          and unclear["_route"] == _graph.END)
     nh = await classify("I don't need a new helper", verdict={"intent": "new_hiring",
                         "service_type": "new_hiring"}, service_type="new_hiring")
     check("Dec 2: ...but 'no new helper' in a new-hire enquiry is not sending anyone home",
@@ -3618,7 +3620,7 @@ async def scenario_dec2026() -> None:
                           verdict={"intent": "new_hiring", "service_type": "new_hiring"},
                           service_type="new_hiring")
     check("Dec 3c: a correction drops the service, apologises once, asks what we can help with",
-          corr.get("reply") == f"{corrections.APOLOGY} {corrections.ASK_WHAT}"
+          (corr.get("reply") or "").endswith(f"{corrections.APOLOGY} {corrections.ASK_WHAT}")
           and corr["_route"] == _graph.END and "new_hiring" in (corr.get("dropped_services") or []))
     later = await classify("ok what about the documents", "", verdict={"intent": "new_hiring",
                            "service_type": "new_hiring"}, dropped_services=["new_hiring", "replacement"])
@@ -3626,6 +3628,157 @@ async def scenario_dec2026() -> None:
     back = await classify("I want to hire a helper after all", "", verdict={"intent": "new_hiring",
                           "service_type": "new_hiring"}, dropped_services=["new_hiring", "replacement"])
     check("Dec 3c: ...unless the client asks for it by name", back.get("service_type") == "new_hiring")
+
+    # --- The live WhatsApp test of dd49015 (16 Dec 2026), word for word. -------
+    from app.graph.nodes import intent_classifier as _icm
+    name_q = ("Hi, I'm Claire, Ming Hwee's AI assistant. I'll ask a few details so we can "
+              "recommend someone who suits your needs. May I know your name?")
+    cleared = "Client: I want to hire a helper\nYou: " + name_q
+    pending_name = {"service_type": "new_hiring", "collected_service": "new_hiring",
+                    "intent": "new_hiring", "asked_field_counts": {"full_name": 1},
+                    "last_question": {"key": "full_name", "text": name_q},
+                    "customer_name": "thomas phua"}
+
+    # L1. Cleared chat (no lead, no name held), "Sorry I'm not Lucas".
+    l1 = await classify("Sorry I'm not Lucas", cleared, verdict={"intent": "new_hiring",
+                        "service_type": "new_hiring"}, **pending_name)
+    check("Live 1: cleared chat, 'Sorry I'm not Lucas' -> 'Sorry about that. May I know your name?'",
+          l1.get("reply") == names.DENIAL_REPLY and l1["_route"] == _graph.END
+          and l1["_llm_calls"] == 0)
+    check("Live 1: ...no intake question before a name, nothing 'saved' to take back",
+          "help with" not in (l1.get("reply") or "") and not l1.get("name_removed")
+          and (l1.get("last_question") or {}).get("key") == "full_name")
+    who1 = await classify("Do you know who am I?", cleared + "\nClient: Sorry I'm not Lucas\nYou: "
+                          + names.DENIAL_REPLY, **pending_name)
+    check("Live 1: ...and 'who am I?' then says we hold no name (never 'I had the name Lucas saved')",
+          who1.get("reply") == names.WHO_NONE_REPLY)
+    sure = await classify("I'm not sure", cleared, verdict={"intent": "other", "service_type": None},
+                          **pending_name)
+    check("Live 1: ...while 'I'm not sure' is not a denial", sure.get("reply") != names.DENIAL_REPLY)
+
+    # L2. "ok" while the name is pending.
+    ok1 = await classify("ok", cleared, **pending_name)
+    check("Live 2: 'ok' with the name pending -> the name question again, not silence",
+          ok1.get("reply") == "May I know your name?" and ok1["_route"] == _graph.END
+          and not ok1.get("suppress_reply") and ok1.get("asked_field_counts") == {"full_name": 1})
+    ok2 = await classify("ok", cleared + "\nClient: ok\nYou: May I know your name?",
+                         **{**pending_name, "asked_field_counts": {"full_name": 2},
+                            "last_question": {"key": "full_name", "text": "May I know your name?"}})
+    check("Live 2: ...a second 'ok' (asked twice) goes to the collector, not a third ask from here",
+          ok2["_route"] != _graph.END and not ok2.get("reply") and not ok2.get("suppress_reply"))
+    closing = (cleared + "\nClient: Greta\nYou: Thank you. I've passed everything to our team, and a "
+               "live agent will connect with you shortly. In the meantime, is there anything else "
+               "I can help you with?")
+    ok3 = await classify("ok", closing, **pending_name)
+    check("Live 2: ...'ok' after a closing is still silent", ok3.get("suppress_reply") is True)
+    ok4 = await classify("ok", cleared + "\nAgent: Hi, this is Shirley, I'll call you later.",
+                         **pending_name)
+    check("Live 2: ...and after a staff message", ok4.get("suppress_reply") is True)
+    ok5 = await classify("ok", cleared, intent="new_hiring")
+    check("Live 2: ...and with no question pending", ok5.get("suppress_reply") is True)
+
+    # L6. "hmm" -> reworded ask -> "what ?": the team line and the next question only.
+    l6 = await collect({**base, "intent": "new_hiring", "service_type": "new_hiring",
+                        "collected_service": "new_hiring", "question_style": "one",
+                        "incoming_text": "what ?",
+                        "history_text": hello + "\nClient: Kay\nYou: Thanks Kay. " + ico.INTAKE_HELP_QUESTION
+                        + "\nClient: hmm\nYou: What kind of help do you need at home?",
+                        "collected_info": {"full_name": "Kay"},
+                        "asked_field_counts": {"full_name": 1, "requirement": 2},
+                        "last_question": {"key": "requirement",
+                                          "text": "What kind of help do you need at home?"}},
+                       reply="No problem, I'll pass that one to our team so they can help with it. "
+                             "I'm asking what kind of help you need at home - childcare, eldercare, "
+                             "housework and cooking, or a combination. " + hh)
+    check("Live 6: third ask -> the pass-to-team line plus the next question, nothing else",
+          l6.get("reply") == f"{corrections.PASS_TO_TEAM} {hh}")
+    ok_third = await collect({**base, "intent": "new_hiring", "service_type": "new_hiring",
+                              "collected_service": "new_hiring", "question_style": "one",
+                              "incoming_text": "ok", "history_text": cleared + "\nClient: ok\nYou: May I know your name?",
+                              "collected_info": {}, "asked_field_counts": {"full_name": 2},
+                              "last_question": {"key": "full_name", "text": "May I know your name?"}},
+                             reply="Sure, I'm asking for your name so we can match you. " + ico.INTAKE_HELP_QUESTION)
+    check("Live 2+6: a second 'ok' -> passed to the team, then the next question, never a third ask",
+          (ok_third.get("reply") or "").startswith(corrections.PASS_TO_TEAM)
+          and "I'm asking" not in (ok_third.get("reply") or "")
+          and "your name" not in (ok_third.get("reply") or "").lower())
+
+    # L3. The speak-to-staff ticket: its own topic, its own description.
+    check("Live 3: filed under the most neutral allowed type, with speak_to_staff as its topic",
+          t._storable_service("speak_to_staff", {"service_type": "direct_hiring"})
+          == ("fee_enquiry", "speak_to_staff"))
+    check("Live 3: description - 'Client asked to speak to Shirley. Reason: about my refund.'",
+          t.staff_description("Shirley", "about my refund") == "Client asked to speak to Shirley. Reason: about my refund."
+          and t.staff_description(None) == "Client asked to speak to our team.")
+    created.clear()
+    with patch.object(_tc.ticket_service, "create", new=create), \
+         patch.object(_tc.ticket_service, "pick_ticket_to_update", new=AsyncMock(return_value=None)), \
+         patch.object(_tc.assignment_service, "resolve_agent", new=AsyncMock(return_value=(None, "unassigned"))) as ra, \
+         patch.object(_tc, "_finish_lead", new=AsyncMock(return_value=None)), \
+         patch.object(_tc, "_maybe_create_lead", new=AsyncMock(return_value=None)):
+        await _tc.ticket_creator({**base, "intent": "case_enquiry", "service_type": None, **ask, **asked})
+    check("Live 3: ...the ticket is raised as speak_to_staff, described as the request, not a case enquiry",
+          len(created) == 1 and created[0]["service_type"] == "speak_to_staff"
+          and created[0]["description"] == "Client asked to speak to Shirley."
+          and "existing case" not in created[0]["description"] and ra.await_count == 1)
+    described = AsyncMock()
+    with patch.object(_tc.ticket_service, "set_captured_fields", new=AsyncMock()), \
+         patch.object(_tc.ticket_service, "set_description", new=described), \
+         patch.object(_tc.ticket_service, "add_follow_up", new=AsyncMock()):
+        await action_clarifier({**base, "incoming_text": "about my refund",
+                                "history_text": hist4, "staff_request": tk["staff_request"], **why})
+    check("Live 3: ...the reason updates the description",
+          bool(described.await_args)
+          and described.await_args.args[1] == "Client asked to speak to Shirley. Reason: about my refund.")
+    staff_row = {"id": "t-st", "ticket_number": "CB-2026-0332", "service_type": ["fee_enquiry"],
+                 "status": "open", "captured_info": {"topic_key": "speak_to_staff"}}
+    check("Live 3: ...it never takes a later case question as its own (no fold, no block)",
+          await t.pick_ticket_to_update({"speak_to_staff": staff_row}, message="any update on my case?",
+                                        service_type="case_enquiry") is None
+          and t.topic_key_for("case_enquiry", "employer", "case_enquiry") != "speak_to_staff")
+    hiring_row = {"id": "t-nh", "ticket_number": "CB-2026-0330", "service_type": ["new_hiring"],
+                  "status": "open", "captured_info": {"topic_key": "new_hiring"}}
+    check("Live 3: ...a staff request never folds into an open ticket (as a case enquiry it did)",
+          await t.pick_ticket_to_update({"new_hiring": hiring_row}, message="Hi. I need to talk to Shirley",
+                                        service_type="speak_to_staff") is None
+          and await t.pick_ticket_to_update({"new_hiring": hiring_row}, message="Hi. I need to talk to Shirley",
+                                            service_type="case_enquiry") is not None)
+    later_case = await classify("any update on my case?", hist4, verdict={"intent": "case_enquiry",
+                                "service_type": None}, blocked_topics={"speak_to_staff": staff_row})
+    check("Live 3: ...and the case question is not routed to the parked-topic holding line",
+          later_case["_route"] != "blocked_topic_responder")
+
+    # L4. Send-back on a cleared chat: the first reply introduces Claire.
+    sb1 = await collect({**base, "intent": "send_back", "service_type": "send_back",
+                         "incoming_text": "hi i would like to send back my helper",
+                         "history_text": "", "collected_info": {}, "asked_field_counts": {}})
+    check("Live 4: send-back's first reply starts 'Hi, I'm Claire, Ming Hwee's AI assistant.'",
+          (sb1.get("reply") or "").startswith("Hi, I'm Claire, Ming Hwee's AI assistant. Understood"))
+    sbq = await classify("my helper wants to go home", "", verdict=rep)
+    check("Live 4: ...and so does the send-back question when it is her first message",
+          sbq.get("reply") == "Hi, I'm Claire, Ming Hwee's AI assistant. " + send_back.CLARIFY_QUESTION)
+
+    # L5. Send-back, the name question ignored: asked again before the helper's name.
+    hist5 = "Client: hi i would like to send back my helper\nYou: " + (sb1.get("reply") or "")
+    sb2 = await collect({**base, "intent": "send_back", "service_type": "send_back",
+                         "collected_service": "send_back", "incoming_text": "i do not need her anymore",
+                         "history_text": hist5, "collected_info": {}, "asked_field_counts": {"full_name": 1},
+                         "last_question": {"key": "full_name", "text": sb1.get("reply") or ""}})
+    r5 = sb2.get("reply") or ""
+    check("Live 5: the ignored name question is asked again (in other words), not the helper's name",
+          r5.rstrip().endswith(send_back.REASK["full_name"]) and "helper's name" not in r5
+          and (sb2.get("last_question") or {}).get("key") == "full_name")
+
+    # L7. The correction, then "renew her work permit" starts the renewal.
+    c1 = await classify("I don't need a new helper, nothing to do with hiring", hello,
+                        verdict={"intent": "new_hiring", "service_type": "new_hiring"},
+                        service_type="new_hiring")
+    c2 = await classify("renew her work permit", hello + "\nClient: I don't need a new helper\nYou: "
+                        + (c1.get("reply") or ""), verdict={"intent": "renewal", "service_type": "renewal"},
+                        dropped_services=c1.get("dropped_services") or [])
+    check("Live 7: correction -> 'Sorry about that. What can I help you with?', then the renewal",
+          c1.get("reply") == f"{corrections.APOLOGY} {corrections.ASK_WHAT}"
+          and c2.get("service_type") == "renewal" and c2["_route"] == "rag_retriever")
 
 
 async def main() -> int:

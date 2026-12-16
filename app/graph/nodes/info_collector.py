@@ -5170,7 +5170,13 @@ async def info_collector(state: ConversationState) -> dict[str, Any]:
         and not (result.get("collected_info") or {}).get(RESET_KEY)
     )
     if passed and (result.get("reply") or "").strip():
-        result["reply"] = f"{_corrections.PASS_TO_TEAM} {result['reply'].lstrip()}"
+        # Live, 16 Dec 2026: the line came in front of the model's whole reply,
+        # which went on to explain the question being dropped. Now the line and
+        # the next question only; the model's reply where there is no next
+        # question (the collection is complete).
+        nxt = _next_question_text(state, result)
+        result["reply"] = (f"{_corrections.PASS_TO_TEAM} {nxt}" if nxt
+                           else f"{_corrections.PASS_TO_TEAM} {result['reply'].lstrip()}")
     # Dec 2026 FIX 2: sending her home - fixed wording, the KB's own process.
     if _send_back.SEND_BACK_INTENT_ENABLED and result.get("collected_service") == _send_back.SEND_BACK:
         result["reply"] = await _send_back_reply(state, result, passed)
@@ -5188,6 +5194,25 @@ async def info_collector(state: ConversationState) -> dict[str, Any]:
             and (_corrections.CORRECTION_GUARD_ENABLED or _send_back.SEND_BACK_INTENT_ENABLED)):
         result["last_question"] = {**last, "text": result.get("reply") or ""}
     return result
+
+
+def _next_question_text(state: ConversationState, result: dict[str, Any]) -> str | None:
+    """The written question for the field this turn asks next (its pair partner
+    joined), or None when nothing is asked next."""
+    last = result.get("last_question")
+    if not isinstance(last, dict) or not last.get("key") or last.get("lines") or result.get("info_complete"):
+        return None
+    service = result.get("collected_service") or result.get("service_type") or state.get("service_type")
+    fields = {f.key: f for f in ticket_service.fields_for(service)}
+    field = fields.get(last["key"])
+    if field is None:
+        return None
+    question = field.question
+    if field.key == "household":
+        missing = [fields[k] for k in (result.get("missing_field_keys") or []) if k in fields]
+        question = household_follow_up(state, missing) or question
+    partner = fields.get(last.get("partner") or "")
+    return f"{question} {partner.question}" if partner else question
 
 
 _HOUSEHOLD_ASK = re.compile(r"[^.?!\n]*\bhousehold\b[^.?!\n]*\?")
@@ -5219,6 +5244,10 @@ async def _send_back_reply(state: ConversationState, result: dict[str, Any], pas
         result.get("last_question"), dict) else None
     field = next((f for f in ticket_service.fields_for(_send_back.SEND_BACK) if f.key == key), None)
     question = field.question if field else (result.get("reply") or "")
+    # The same question again, unanswered: in other words (live, 16 Dec 2026).
+    if (field and not passed and key == (state.get("last_question") or {}).get("key")
+            and int((state.get("asked_field_counts") or {}).get(key, 0) or 0) >= 1):
+        question = _send_back.REASK.get(key, question)
     collected = {**(state.get("collected_info") or {}), **(result.get("collected_info") or {})}
     who = _send_back.who(collected.get("helper_name"))
     first_turn = state.get("collected_service") != _send_back.SEND_BACK
@@ -5227,6 +5256,10 @@ async def _send_back_reply(state: ConversationState, result: dict[str, Any], pas
         lead = _corrections.PASS_TO_TEAM
     elif first_turn:
         lead = _send_back.OPENING.format(who=who)
+        # Her first message in the conversation introduces her (live, 16 Dec
+        # 2026: the send-back opening went out without it).
+        if not claire_has_spoken(state.get("history_text") or ""):
+            lead = f"{_send_back.INTRO} {lead}"
         process = await _send_back.process_record()
         if process:
             lead += f" {_send_back.PROCESS_LEAD} {process}"
@@ -5706,6 +5739,12 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
         )
         and pending_key in {f.key for f in ticket_service.missing_fields(service_type, collected)}
         and _first_line(last_q.get("text")).strip() in last_bot_line(state.get("history_text") or "")
+        # Live, 16 Dec 2026: on a send-back, "i do not need her anymore" in
+        # reply to the name question moved on to the helper's name, and the
+        # client's name was asked a turn later - out of order. The unanswered
+        # question is asked again (rephrased) first; the never-three-times
+        # rule still ends it (SEND_BACK_INTENT_ENABLED).
+        and not (_send_back.SEND_BACK_INTENT_ENABLED and service_type == _send_back.SEND_BACK)
     )
     nothing_else_to_ask = not_an_answer and not [
         f for f in ticket_service.missing_fields(service_type, collected) if f.key != pending_key

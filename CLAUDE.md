@@ -796,6 +796,12 @@ because the lead is opened early and the ticket is created much later.
 | New hire asks the help type, then Thomas's intake message | `info_collector.INTAKE_HELP_QUESTION` / `INTAKE_MESSAGE` / `intake_first_question` (`INTAKE_MSG_V2_ENABLED`) | Replaces the 15 Nov intro and empathy lines for new hire; the last sentence adapts to childcare, eldercare or housework. One empathy sentence only for a personal detail the client gave. Other services: the same structure, PENDING THOMAS APPROVAL. |
 | "All at once" sends every missing question, the pending one included | `info_collector` (`switching_to_all`, the final check) (`ALL_AT_ONCE_FIX_ENABLED`) | The bedrooms/bathrooms question (paired with the home question, max_asks 1) was counted out the turn the client asked for the list, and "all at once" itself read as a non-answer. Before the closing summary a required field still missing is asked once. |
 | `last_question.text` is what was sent | `info_collector.info_collector` (wrapper) | A rewritten opening (send-back wording, the pass-to-team prefix) made the next turn read the question as never sent and uncount it, so the send-back name question went out three times. |
+| "I'm not X" is a denial even when we hold no name | `names.denied_name(name_pending=)` from `intent_classifier._name_question` (`NAME_GUARD_ENABLED`) | Live 16 Dec: on a cleared chat (no lead), "Sorry I'm not Lucas" matched no held name, went to the model and was answered with the help-type question. With our name question pending, a word that is a name makes it a denial: "Sorry about that. May I know your name?". Nothing is "taken back" when nothing was held, so "who am I?" then says we hold no name. "I'm not sure" is not a denial. |
+| A bare "ok" with our question pending gets the question again | `intent_classifier._ack_reask` (`ACK_REASK_ENABLED`) | Live 16 Dec: "ok" to the name question was silenced and the chat stopped. Only an acknowledgement `needs_no_reply` would silence, only when our pending question is the last line of the chat (so never after a staff message, a closing or a handover) and the field is still empty. It counts as an ask: a second "ok" goes to the collector, where the third-ask rule passes it to the team. A bare yes/no is unchanged (it already reached the collector). |
+| The third ask is the team line and the next question, nothing else | `info_collector._next_question_text` in the wrapper (`CORRECTION_GUARD_ENABLED`) | Live 16 Dec: the line was put in front of the model's whole reply, which explained the dropped question ("I'm asking what kind of help..."). Now the field's written question (pair partner joined, the household follow-up kept); the model's reply only when nothing is asked next. |
+| A request to speak to someone is its own ticket topic | `ticket.SPEAK_TO_STAFF` / `staff_description` / `is_staff_ticket` + `ticket_creator` + `action_clarifier` (`SPEAK_TO_STAFF_ENABLED`) | Live 16 Dec (CB-2026-0332): filed as a case enquiry, stored `transfer`, blocking case questions, described "asking about their existing case" on a number with none. Now topic `speak_to_staff` (no classification computes it, so it blocks nothing), stored under `fee_enquiry` whatever the conversation's service (`_ALWAYS_FALLBACK`), never folded into another ticket or folded into, described "Client asked to speak to <Name>. Reason: <their words>." Assignment unchanged. |
+| Claire introduces herself on every fixed first reply | `intent_classifier._with_intro` + `info_collector._send_back_reply` | Live 16 Dec: the send-back opening on a cleared chat had no introduction. A fixed reply from the Dec 2026 paths (send-back, its clarifying question, a correction, a name answer) gets "Hi, I'm Claire, Ming Hwee's AI assistant." when Claire has not spoken yet. Under each path's own switch. |
+| On a send-back, an unanswered question is asked again before the next | `info_collector` (`not_an_answer` exception) + `send_back.REASK` (`SEND_BACK_INTENT_ENABLED`) | Live 16 Dec: "i do not need her anymore" to the name question moved on to the helper's name (`NO_QUESTION_TWICE`, 3+ words), and the name came a turn later. On send-back only, it is asked again in other words; the third ask still goes to the team. Other flows keep `NO_QUESTION_TWICE`. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1213,6 +1219,10 @@ Easy to get wrong:
   `SEND_BACK_INTENT_ENABLED` (also the duplicate-options guard), `CORRECTION_GUARD_ENABLED`,
   `SPEAK_TO_STAFF_ENABLED`, `INTRO_ONCE_ENABLED`, `NAME_GUARD_ENABLED`,
   `INTAKE_MSG_V2_ENABLED`, `ALL_AT_ONCE_FIX_ENABLED`. Unset = on; no `.env` change needed.
+  Live test of 16 Dec (built 2026-12-16): the fixes sit behind the switches above, plus one new
+  setting, `ACK_REASK_ENABLED` (default true; `false` = a bare "ok" is silent whatever is
+  pending, as before). Verified: every switch off = the baseline replays (27, the five live
+  chats included) and all 265 smoke states, byte for byte.
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2208,6 +2218,22 @@ Ordered by what will hurt first.
     no lead, employer, candidate or ticket. (d) Live-model check: the model paraphrases a
     field's question; only the household question is pinned to its wording.
 
+60. **The live WhatsApp test of 16 Dec: still open (2026-12-16).** (a) PENDING THOMAS
+    APPROVAL: the three send-back re-ask lines (prompt.md, last section). (b) A request to
+    speak to someone no longer blocks case questions, so "any update on my case?" after it is
+    answered normally, and with the real model it raised a second (case-enquiry) ticket rather
+    than landing on the staff one. (c) A client who answers the name question with "ok" twice
+    has the name passed to the team and filed "not provided", by the never-three-times rule.
+    (d) The model-written name question ("...so we can recommend someone who suits your
+    needs") overlaps Thomas's intake message; waiting on Thomas, not changed. (e) The ticket
+    header's "Contact type" is `wp_chat_conversations.contact_type`, written only by the contact
+    lookup (master records and leads, `webhook.identify_contact`); `captured_info.contact_type`
+    is `effective_contact_type`, the bot's reading of the chat. A new number with no record
+    shows "Unknown" in the header and "employer" in the captured info until its next lookup
+    finds the lead the bot opened. The bot writes neither wrongly, so nothing changed.
+    CB-2026-0331 and 0332 were removed by the test's Clear chat and could not be read.
+    (f) `NO_QUESTION_TWICE` still moves on after a 3+-word non-answer outside send-back.
+
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
 arrives. Gathered here so they are asked in one conversation instead of rediscovered one
@@ -2388,6 +2414,12 @@ python scripts/selfcheck_flows.py      # behavioural assertions; also runs IN th
                                        #   docker compose cp scripts/. chatbot:/app/scripts
                                        #   docker compose exec chatbot python /app/scripts/selfcheck_flows.py
                                        # Note the `/.` — see "the second copy" below.
+                                       # Run from /app (the image's WORKDIR, the default for
+                                       #   exec). There it prints "SKIP (not available in this
+                                       #   environment)" for the cb_kb_rules values (RULES_FROM_DB=true
+                                       #   cannot be read offline) and for the checks reading
+                                       #   portal-ui/ and prompt.md, which are not in the image;
+                                       #   from the full repo they all run (2026-12-16).
                                        # Verifies BEHAVIOUR, not grep counts — see the note below.
                                        # The offline suites import scripts/no_network.py first: no
                                        #   credentials, no sockets but loopback, no psycopg, and they
@@ -2659,6 +2691,32 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 
 Append here, newest first. One entry per behavioural change.
 
+- **2026-12-16** - **Fixes from the live WhatsApp test of dd49015.** Each root cause was
+  reproduced offline first:
+  - "Sorry I'm not Lucas" on a cleared chat matched no held name and went to the model
+    (`names.denied_name`).
+  - "ok" was silenced by `closure.needs_no_reply` with the name question pending.
+  - The staff request rode the generic action path, so it was filed as a case enquiry (stored
+    `transfer`).
+  - The send-back opening had no intro.
+  - `NO_QUESTION_TWICE` skipped send-back's unanswered name question.
+  - The third ask kept the model's whole reply after the team line.
+
+  Fixes in section 5, wording in prompt.md's last section; new setting `ACK_REASK_ENABLED`.
+  `selfcheck_flows` now SKIPs, rather than crashes, inside the container (section 10).
+  Contact type (section 9.60) is reported, not changed.
+
+  Verified offline:
+  - 27 replays (five new live chats): every switch off = baseline exactly; on, only the
+    intended scenarios differ. All 265 smoke states are unchanged either way.
+  - `selfcheck_golive` 453 -> 475 checks (22 new, word for word from the live chats); the other
+    suites the same.
+  - Ten faults injected, ten red; the earlier nine still red.
+  - `selfcheck_flows` in a container-like copy with `RULES_FROM_DB=true`: baseline crashes,
+    new SKIPs 4 and passes.
+  - Live model (fake DB, no Whapi, only OpenRouter allowed), cases 1, 2, 3, 6: as intended.
+
+  No production writes (one read-only SELECT batch, in a READ ONLY transaction).
 - **2026-12-15** - **Nine issues from Thomas's testing (29 Nov - 15 Dec), each behind its own
   switch.** Root causes, read-only from production (no number printed):
   - "Lucas" was lead L-2026-0001, written by the bot from a 24 Nov direct-hire test on his

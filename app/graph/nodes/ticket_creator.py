@@ -202,6 +202,11 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
     action_summary = state.get("action_summary")
     if action_summary:
         service_type = ACTION_TOPIC
+    # Live, 16 Dec 2026 (CB-2026-0332): a request to speak to someone is its
+    # own topic, not a case enquiry (SPEAK_TO_STAFF_ENABLED).
+    staff_topic = bool(_staff_fields(state)) and ticket_service.SPEAK_TO_STAFF in ticket_service.TICKET_SERVICE_FALLBACK
+    if staff_topic:
+        service_type = ticket_service.SPEAK_TO_STAFF
     if not service_type and state.get("needs_handover"):
         # response_generator can decide a question needs a human (weak
         # retrieval, a malformed reply) without ever resolving a service_type
@@ -357,8 +362,14 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
         # Composed from the enquiry, not from the transcript — see
         # compose_description(). `captured` is still flat here, which is the
         # shape it wants.
-        description=ticket_service.initial_description(
-            service_type, effective_contact_type(state), captured
+        description=(
+            ticket_service.staff_description(
+                (state.get("staff_request") or {}).get("name"),
+                (state.get("staff_request") or {}).get("reason"))
+            if staff_topic else
+            ticket_service.initial_description(
+                service_type, effective_contact_type(state), captured
+            )
         ),
     )
 

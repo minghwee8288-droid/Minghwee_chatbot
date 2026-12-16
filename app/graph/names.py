@@ -118,10 +118,17 @@ _ASKS_WHO_I_AM = re.compile(
 )
 
 
-def denied_name(message: str, used_names: list[str]) -> str | None:
+def denied_name(message: str, used_names: list[str], *, name_pending: bool = False) -> str | None:
     """The name the client says is not theirs: one of `used_names` (names we
     used or hold for them). '' when they said "that's not my name" without
-    naming it. None when this is not a denial."""
+    naming it. None when this is not a denial.
+
+    `name_pending`: our question for their name is the one on the table. Then
+    "I'm not Lucas" is a denial even when we hold no name at all - live, 16 Dec
+    2026, on a cleared chat: the lead that said "Lucas" was gone, so nothing
+    matched, the message went to the model, and the reply skipped the name
+    and asked the help-type question. The word must still be a name ("I'm not
+    sure" is not a denial)."""
     text = message or ""
     used = [n for n in used_names if n]
     match = _DENIES_NAME.search(text)
@@ -130,6 +137,8 @@ def denied_name(message: str, used_names: list[str]) -> str | None:
         for name in used:
             if said.lower() == name.split()[0].lower() or said.lower() == name.lower():
                 return name
+        if name_pending:
+            return valid_client_name(said)
         return None
     if _NOT_MY_NAME.search(text):
         return used[0] if used else ""

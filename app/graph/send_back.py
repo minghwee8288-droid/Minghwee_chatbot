@@ -106,6 +106,15 @@ CLARIFY_QUESTION = "Would you like a replacement helper, or just to send her hom
 OPENING = "Understood, you'd like to send {who} home, without a replacement."
 RESTATED = "Understood, no replacement. We'll just arrange for {who} to go home."
 PROCESS_LEAD = "Here is how it works:"
+# The second ask of a question the client did not answer: the same question in
+# other words (live, 16 Dec 2026 - the unanswered name question used to be
+# skipped). PENDING THOMAS APPROVAL.
+REASK = {
+    "full_name": "Could I have your name, please?",
+    "helper_name": "Could I have your helper's name, please?",
+    "last_day": "When would you like her to finish working with you?",
+}
+INTRO = "Hi, I'm Claire, Ming Hwee's AI assistant."
 CLOSING = (
     "Thank you. I've passed this to our team, and a live agent will connect with "
     "you shortly. In the meantime, is there anything else I can help you with?"

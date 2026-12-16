@@ -3813,3 +3813,63 @@ I'll ask one question at a time, and there are no wrong answers. If you'd rather
 Asking for the list sends it at once, with the question still pending and every
 unanswered field, as one list. Before the closing summary, any required field
 still missing is asked once more.
+
+## Live WhatsApp test of 16 December (fixes to the 15 December release)
+
+### "I'm not X" with no name held (`NAME_GUARD_ENABLED`)
+
+On a cleared chat, "Sorry I'm not Lucas" while our name question is pending gets
+the existing denial line (unchanged wording) and no intake question:
+
+```
+Sorry about that. May I know your name?
+```
+
+### A bare "ok" while a question is pending (`ACK_REASK_ENABLED`)
+
+"ok", "okay", "sure", "k" in reply to our own pending question gets that field's
+written question again (existing wording, e.g. "May I know your name?"). A second
+one is the third ask and goes to the team (below). After a staff message, a
+closing or a handover, or with no question pending, it is still left unanswered.
+
+### The third ask (`CORRECTION_GUARD_ENABLED`)
+
+Only the team line, then the next field's written question. Nothing the model
+wrote goes with it:
+
+```
+No problem, I'll pass that one to our team so they can help with it. <next question>
+```
+
+### Speak-to-staff ticket (`SPEAK_TO_STAFF_ENABLED`)
+
+Not client-facing. The ticket's description (what the agent reads):
+
+```
+Client asked to speak to <Name>.
+Client asked to speak to <Name>. Reason: <their words>.
+Client asked to speak to our team.
+```
+
+Its topic is `speak_to_staff`, stored under `fee_enquiry` (the column needs one of
+its eleven values), so the portal shows "Filed as a substitute".
+
+### Send-back (`SEND_BACK_INTENT_ENABLED`)
+
+Her first message in a conversation now opens with the introduction:
+
+```
+Hi, I'm Claire, Ming Hwee's AI assistant. Understood, you'd like to send <your helper / Name> home, without a replacement.
+```
+
+The same introduction goes in front of any fixed reply that is her first message
+(the send-back question, a correction, a name answer).
+
+A question the client did not answer is asked again before the next one, in other
+words. PENDING THOMAS APPROVAL, all three:
+
+```
+Could I have your name, please?
+Could I have your helper's name, please?
+When would you like her to finish working with you?
+```
