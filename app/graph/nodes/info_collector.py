@@ -5290,7 +5290,9 @@ async def _send_back_reply(state: ConversationState, result: dict[str, Any], pas
             lead = f"{_send_back.INTRO} {lead}"
         process = await _send_back.process_record()
         if process:
-            lead += f" {_send_back.PROCESS_LEAD} {process}"
+            # The process as a numbered list under its own heading, the
+            # question alone on the last line (16 Dec 2026).
+            lead += f"\n\n{_send_back.process_block(process)}"
     elif _send_back.request_kind(state.get("incoming_text") or "") in {"send_back", "no_new"}:
         restated = _send_back.RESTATED.format(who=who)
         # Said once already in our last line: not the same sentence twice.

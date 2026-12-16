@@ -170,6 +170,46 @@ async def process_record() -> str:
     return ""
 
 
+# The process row as a numbered list (16 Dec 2026): one item per sentence, the
+# words as the knowledge base has them, built from the row at runtime so an edit
+# to it flows through. A closing sentence that is not a step ("Contact Ming Hwee
+# before taking action - ...") follows the list as its own paragraph. A row that
+# does not split cleanly goes out as one paragraph.
+PROCESS_HEAD = "Here's how it works:"
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
+# Full stops that do not end a sentence: splitting there would cut a step in two.
+_NOT_A_BREAK = re.compile(r"\b(?:e\.g|i\.e|etc|vs|approx|Mr|Mrs|Ms|Dr|St|No|Pte|Ltd)\.|\d\.\d", re.I)
+_NOT_A_STEP = re.compile(
+    r"^(?:please\s+)?(?:contact|speak\s+(?:to|with)|talk\s+to|reach\s+out|call|"
+    r"let\s+us\s+know|get\s+in\s+touch)\b", re.I)
+
+
+def process_steps(text: str) -> tuple[list[str], str] | None:
+    """(steps, closing paragraph) from the process row, or None when it does not
+    split cleanly into at least two steps."""
+    body = re.sub(r"\s+", " ", text or "").strip()
+    if not body or _NOT_A_BREAK.search(body) or not re.search(r"[.!?]$", body):
+        return None
+    sentences = [part.strip() for part in _SENTENCE_BREAK.split(body) if part.strip()]
+    closing: list[str] = []
+    while sentences and _NOT_A_STEP.match(sentences[-1]):
+        closing.insert(0, sentences.pop())
+    if len(sentences) < 2 or any(_NOT_A_STEP.match(step) for step in sentences):
+        return None
+    return sentences, " ".join(closing)
+
+
+def process_block(text: str) -> str:
+    """'Here's how it works:', then the numbered steps one per line and any
+    closing sentence as its own paragraph; or one paragraph when it will not split."""
+    split = process_steps(text)
+    if split is None:
+        return f"{PROCESS_HEAD} {re.sub(r'\s+', ' ', text or '').strip()}"
+    steps, closing = split
+    block = PROCESS_HEAD + "\n" + "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1))
+    return f"{block}\n\n{closing}" if closing else block
+
+
 def who(helper_name: str | None) -> str:
     name = str(helper_name or "").strip()
     return name if name and name.lower() not in {"not provided"} else "your helper"

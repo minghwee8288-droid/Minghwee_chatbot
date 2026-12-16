@@ -4286,6 +4286,86 @@ async def scenario_confirm() -> None:
           any("rest days" in ln and "salary" in ln for ln in merged.splitlines()))
 
 
+# --- 16 Dec 2026: the send-back opening, formatted ---------------------------
+
+# The knowledge base row as it stands (read 2026-12-16, read-only).
+_TERMINATION_ROW = {
+    "question": "Can I terminate my helper's employment early?", "similarity": 0.66,
+    "answer": "Yes. You may terminate the employment at any time with proper notice (typically "
+              "1 month or salary in lieu of notice). You must cancel the work permit within 7 days "
+              "of her departure, arrange repatriation or transfer, and settle all outstanding "
+              "salary. Once the Work Permit is cancelled, your helper cannot work, even while she "
+              "waits to leave Singapore. Contact Ming Hwee before taking action — we ensure "
+              "compliance, handle the cancellation with MOM and manage the transition."}
+
+SEND_BACK_FIRST_REPLY = (
+    "Hi, I'm Claire, Ming Hwee's AI assistant. Understood, you'd like to send your helper home, "
+    "without a replacement.\n"
+    "\n"
+    "Here's how it works:\n"
+    "1. You may terminate the employment at any time with proper notice (typically 1 month or "
+    "salary in lieu of notice).\n"
+    "2. You must cancel the work permit within 7 days of her departure, arrange repatriation or "
+    "transfer, and settle all outstanding salary.\n"
+    "3. Once the Work Permit is cancelled, your helper cannot work, even while she waits to leave "
+    "Singapore.\n"
+    "\n"
+    "Contact Ming Hwee before taking action — we ensure compliance, handle the cancellation "
+    "with MOM and manage the transition.\n"
+    "\n"
+    "May I know your name?")
+
+
+async def scenario_send_back_format() -> None:
+    from app.graph import send_back as sb
+    sv = {"intent": "replacement", "service_type": "replacement", "confidence": 0.9}
+
+    class Row(ConfirmWorld):
+        KB = _TERMINATION_ROW
+
+    w = Row("send_back", intent="send_back")
+    _, out = await w.turn("hi i would like to send back my helper", verdict=sv)
+    first = out[-1] if out else ""
+    check("Send-back format: the first reply, through run_turn's guards, is exactly the formatted text",
+          first == SEND_BACK_FIRST_REPLY)
+    check("Send-back format: ...the question last and alone, after a blank line",
+          first.split("\n")[-1] == "May I know your name?" and first.split("\n")[-2] == "")
+    check("Send-back format: ...the steps are the row's words, one per line, numbered 1-3",
+          re.findall(r"(?m)^(\d+)\. ", first) == ["1", "2", "3"]
+          and all(step in _TERMINATION_ROW["answer"] for step in
+                  re.findall(r"(?m)^\d+\. (.*)$", first)))
+    check("Send-back format: built from the row at runtime (an edited row flows through)",
+          "4. Book her flight home." in sb.process_block(
+              "Give notice. Cancel her permit. Settle her salary. Book her flight home."))
+
+    # A row that does not split cleanly: one paragraph, the question still alone.
+    class Messy(ConfirmWorld):
+        KB = {**_TERMINATION_ROW, "answer": "Yes. Cancel the work permit e.g. online within 7 days "
+              "of her departure. Then arrange her flight."}
+    wm = Messy("send_back", intent="send_back")
+    _, out = await wm.turn("hi i would like to send back my helper", verdict=sv)
+    para = out[-1] if out else ""
+    check("Send-back format: a row that won't split goes out as one paragraph, question alone",
+          "Here's how it works: Cancel the work permit e.g. online within 7 days of her departure. "
+          "Then arrange her flight.\n\nMay I know your name?" in para
+          and not re.search(r"(?m)^\d+\. ", para))
+    check("Send-back format: ...a one-sentence row is a paragraph too",
+          sb.process_block("Cancel the work permit within 7 days.")
+          == "Here's how it works: Cancel the work permit within 7 days.")
+
+    # Later turns: the question stays last and alone.
+    _, out = await w.turn("i do not need her anymore", verdict=sv)
+    check("Send-back format: ...and on the next turn the question is still the last line, alone",
+          out and out[-1].split("\n")[-1].endswith("?") and out[-1].split("\n")[-2] == "")
+
+    # Switch off: no send-back flow at all, as before.
+    with patch.object(sb, "SEND_BACK_INTENT_ENABLED", False):
+        wo = Row("replacement")
+        _, out = await wo.turn("hi i would like to send back my helper", verdict=sv)
+    check("Send-back format: SEND_BACK_INTENT off -> no send-back opening, as before",
+          out and "Here's how it works" not in out[-1] and "send your helper home" not in out[-1])
+
+
 async def main() -> int:
     for scenario in (scenario_defaults, scenario_receipt_chat_kind, scenario_ticket_closed,scenario_staff_then_okay, scenario_internal_number, scenario_quoted_reply,
                      scenario_ticket_picked_up, scenario_stale_intake, scenario_helper_rights,
@@ -4299,7 +4379,8 @@ async def main() -> int:
                      scenario_complaint_triage,
                      scenario_complaint_warm, scenario_complaint_name,
                      scenario_complaint_webhook,
-                     scenario_call_context, scenario_dec2026, scenario_confirm):
+                     scenario_call_context, scenario_dec2026, scenario_confirm,
+                     scenario_send_back_format):
         try:
             await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name

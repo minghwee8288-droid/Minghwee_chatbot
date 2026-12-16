@@ -3865,6 +3865,29 @@ Hi, I'm Claire, Ming Hwee's AI assistant. Understood, you'd like to send <your h
 The same introduction goes in front of any fixed reply that is her first message
 (the send-back question, a correction, a name answer).
 
+The knowledge base's own process (the row "Can I terminate my helper's employment
+early?") follows the opening as a numbered list, one step per sentence in the row's own
+words, built from the row each time so an edit to it shows. A closing sentence that is
+not a step goes after the list on its own; the question is always the last line, alone.
+With the current row:
+
+```
+Hi, I'm Claire, Ming Hwee's AI assistant. Understood, you'd like to send your helper home, without a replacement.
+
+Here's how it works:
+1. You may terminate the employment at any time with proper notice (typically 1 month or salary in lieu of notice).
+2. You must cancel the work permit within 7 days of her departure, arrange repatriation or transfer, and settle all outstanding salary.
+3. Once the Work Permit is cancelled, your helper cannot work, even while she waits to leave Singapore.
+
+Contact Ming Hwee before taking action — we ensure compliance, handle the cancellation with MOM and manage the transition.
+
+May I know your name?
+```
+
+A row that does not split cleanly (fewer than two steps, or a full stop that does not
+end a sentence, such as "e.g.") goes out as one paragraph after "Here's how it works:",
+with the question still on its own line.
+
 A question the client did not answer is asked again before the next one, in other
 words. PENDING THOMAS APPROVAL, all three:
 
