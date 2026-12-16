@@ -3840,6 +3840,51 @@ async def scenario_dec2026() -> None:
           set(st_topics) == {"speak_to_staff"})
     check("Live 8: ...and never makes a later turn a fee enquiry",
           plain.get("service_type") != "fee_enquiry" and plain["_route"] != "blocked_topic_responder")
+    # L9. The answer rule reads the question wherever it sits in our last
+    # message (ANSWER_READS_WHOLE_MESSAGE_ENABLED). Every service's opening put
+    # its first question below line 1 - 19 of 102 question-asking replies in the
+    # replays - so a model slip on the answer switched the service.
+    style_line = ("I'll ask one question at a time, and there are no wrong answers. If you'd rather "
+                  "answer everything in one go, just let me know and I'll send you the full list of questions.")
+    opens = [  # (live service, what the opening says, its question, the answer, the model's slip)
+        ("renewal", "To renew the Work Permit", "May I know your helper's name?", "Siti Aminah", "passport_renewal"),
+        ("passport_renewal", "To renew the passport", "May I know your helper's name?", "Siti Aminah", "renewal"),
+        ("home_leave", "To arrange the home leave", "May I know your helper's name?", "Siti", "replacement"),
+        ("replacement", "To find the right replacement helper", "May I know your current helper's name?",
+         "Siti", "home_leave"),
+        ("candidate_new_hiring", "To match you with the right employer",
+         "Which country are you from - the Philippines, Indonesia or Myanmar?", "Philippines", "home_leave"),
+        ("new_hiring", "To match you accurately", "How many children do you have, and how old are they?",
+         "2, aged 3 and 5", "renewal"),
+    ]
+    for svc, why, q, ans, slip in opens:
+        h9 = (hello + f"\nClient: Lee Tan\nYou: Thanks, Lee. {why}, I'd like to ask you a few quick questions."
+              f"\n\n{style_line}\n\n{q}")
+        v9 = {"intent": slip, "service_type": slip, "confidence": 0.94}
+        kept = await classify(ans, h9, verdict=v9, service_type=svc, collected_service=svc)
+        guards.ANSWER_READS_WHOLE_MESSAGE = False
+        try:
+            old = await classify(ans, h9, verdict=v9, service_type=svc, collected_service=svc)
+        finally:
+            guards.ANSWER_READS_WHOLE_MESSAGE = True
+        check(f"Live 9: {svc}: {ans!r} under a multi-line opening stays {svc} (model said {slip})",
+              kept.get("service_type") == svc)
+        check(f"Live 9: ...{svc} with the switch off: the model's {slip} wins, as on eb10b39",
+              old.get("service_type") == slip)
+    one_line = "Client: Lee\nYou: May I know your helper's name?"
+    briefing = ("Client: Jun 2027\nYou: Here is everything for Siti's renewal:\n1. We file the renewal.\n"
+                "I've passed this to our team. In the meantime, is there anything else I can help you with?")
+    multi = "Client: hi\nYou: Thanks, Lee. To renew the Work Permit, I'd like to ask a few questions.\n\nMay I know your helper's name?"
+    check("Live 9: a one-line question is read exactly as before",
+          guards.answering_our_question(one_line, "Siti") and not guards.answering_our_question(one_line, "who?"))
+    check("Live 9: a closing that only offers 'anything else?' below line 1 is not a question to answer",
+          not guards.answering_our_question(briefing, "I want to hire a helper"))
+    check("Live 9: the question on the last line of a multi-line message is read",
+          guards.answering_our_question(multi, "Siti")
+          and guards.pending_question_text(multi).rstrip().endswith("May I know your helper's name?"))
+    check("Live 9: ANSWER_READS_WHOLE_MESSAGE_ENABLED is on by default",
+          settings.answer_reads_whole_message_enabled is True)
+
     fee = await classify("how much is the fee for a new hire?", hist4,
                          verdict={"intent": "fee_enquiry", "service_type": "new_hiring"},
                          blocked_topics={"speak_to_staff": staff_row})

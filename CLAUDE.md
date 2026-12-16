@@ -803,6 +803,7 @@ because the lead is opened early and the ticket is created much later.
 | Claire introduces herself on every fixed first reply | `intent_classifier._with_intro` + `info_collector._send_back_reply` | Live 16 Dec: the send-back opening on a cleared chat had no introduction. A fixed reply from the Dec 2026 paths (send-back, its clarifying question, a correction, a name answer) gets "Hi, I'm Claire, Ming Hwee's AI assistant." when Claire has not spoken yet. Under each path's own switch. |
 | On a send-back, an unanswered question is asked again before the next | `info_collector` (`not_an_answer` exception) + `send_back.REASK` (`SEND_BACK_INTENT_ENABLED`) | Live 16 Dec: "i do not need her anymore" to the name question moved on to the helper's name (`NO_QUESTION_TWICE`, 3+ words), and the name came a turn later. On send-back only, it is asked again in other words; the third ask still goes to the team. Other flows keep `NO_QUESTION_TWICE`. |
 | A send-back in progress is never switched by the model's word alone | `intent_classifier._after_the_model` + `send_back.changes_to_home_leave` (`SEND_BACK_INTENT_ENABLED`) | Live on eb10b39: the client's name "greta" came back `home_leave` (0.94; 0.97-0.99 replayed) and the collector cleared the send-back ("To arrange the home leave...", "which country is Jane from?"). The answer-to-our-question rule did not hold it because `last_bot_line` reads a message's FIRST line, and the multi-line re-ask's first line has no "?". While `service_type` or `collected_service` (the bot's own checkpoint, never the portal column, which drops `send_back`) is send_back, a model `home_leave`, `replacement` or `new_hiring` is held unless the client says she is coming back (home leave, holiday, "come back", not "won't come back") or asks for a new helper; that clear switch also gets past the answer rule. |
+| An answer to our question is read against the question wherever it sits in our last message | `guards.pending_question_text` in `answering_our_question` (`ANSWER_READS_WHOLE_MESSAGE_ENABLED`) | Only a message's first line carries "You:", so `last_bot_line` missed the question at the end of a multi-line reply: 19 of 102 question-asking replies in the replays, on eight services (every "Thanks, X. To arrange..." opening, Thomas's intake message, the send-back opening). On those turns any model slip switched the service. The first line is still read as before; the rest counts only when it asks something other than the standing "anything else?" offer, so a closing briefing is not a question to answer. Read by the classifier's answer rule, `route_after_rag`'s money diversion and the collector's question check. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1225,7 +1226,8 @@ Easy to get wrong:
   pending, as before). Verified: every switch off = the baseline replays (27, the five live
   chats included) and all 265 smoke states, byte for byte. The send-back hold of the same
   day (a model `home_leave` never ends a send-back in progress) is under
-  `SEND_BACK_INTENT_ENABLED`; no new setting.
+  `SEND_BACK_INTENT_ENABLED`; no new setting. `ANSWER_READS_WHOLE_MESSAGE_ENABLED` (default
+  true; `false` = the answer rule reads only the first line of our last message, as before).
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2699,6 +2701,20 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-16** - **The answer rule reads the question wherever it sits in our last message**
+  (`ANSWER_READS_WHOLE_MESSAGE_ENABLED`). The send-back fix above found that
+  `answering_our_question` read only a message's first line. Measured on the 27 replays: 19 of 102
+  question-asking replies put the question below line 1, on send_back, new_hiring, replacement,
+  transfer_employer, renewal, passport_renewal, home_leave and candidate_new_hiring. On each of them,
+  a stubbed model slip on the answer switched the service on f778d87 (switch off), and the service is
+  now held (switch on). The real model, 2 runs each on 7 openings with the switch off, flipped only
+  where the client named another service ("her passport expires next month too" mid-renewal), which
+  the rule lets through by design. So send-back was the live casualty, and this closes the same gap
+  for the rest. Verified: `selfcheck_golive` 490 -> 506; other suites unchanged (802 / 963 / 47 / 244;
+  one `smoke_nodes` run showed the known clock-rollover flake in the rules comparison, two reruns
+  clean). Every switch off = the dd49015 baseline; on = f778d87 (27 replays, 265 smoke states, no
+  replay turn depends on it). No production reads or writes.
 
 - **2026-12-16** - **A send-back no longer becomes a home leave on the name turn**
   (`SEND_BACK_INTENT_ENABLED`). Live on eb10b39, cleared chat: "send back my helper" ->

@@ -362,6 +362,10 @@ class Settings(BaseSettings):
     # Live test of 16 Dec 2026: a bare "ok" while our question is pending gets
     # the question again instead of silence. False = silence, as before.
     ack_reask_enabled: bool = True
+    # 16 Dec 2026: "an answer to our own question keeps the service" reads the
+    # question wherever it sits in our last message, not only on its first line
+    # (multi-line replies end with the question). False = first line only.
+    answer_reads_whole_message_enabled: bool = True
 
     # The WhatsApp Business app can send greeting and away messages by itself.
     # They arrive as outbound messages the bot did not send, which the agent

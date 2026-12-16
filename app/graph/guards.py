@@ -2066,9 +2066,39 @@ QUESTION_LIST_HEADS = (
 _ANY_LIST_HEAD = QUESTION_LIST_HEADS + (_OLD_MISSING_HEAD,)
 
 
+# 16 Dec 2026 (ANSWER_READS_WHOLE_MESSAGE_ENABLED): only a message's first line
+# carries "You:", so last_bot_line saw "Understood, no replacement..." and not the
+# "Could I have your name, please?" two lines below it. Live on eb10b39 the
+# client's name "greta" was therefore not an answer, the model's home_leave won
+# and a send-back was cleared. 19 of 102 question-asking replies in the replays
+# put the question below line 1, across eight services (Thomas's intake message,
+# the send-back opening, the "Thanks, X. To arrange..." openings). The first line
+# is still read exactly as before; the rest of the message counts only when it
+# asks something other than the standing "anything else?" offer, so a closing
+# briefing that ends on that offer is not a question to answer.
+try:
+    from app.config import settings as _ans_settings
+
+    ANSWER_READS_WHOLE_MESSAGE = _ans_settings.answer_reads_whole_message_enabled
+except Exception:  # noqa: BLE001
+    ANSWER_READS_WHOLE_MESSAGE = False
+_STANDING_OFFER = re.compile(r"[^.?!\n]*\banything else\b[^?\n]*\?", re.IGNORECASE)
+
+
+def pending_question_text(history_text: str) -> str:
+    """Our last message as the answer rule reads it: its first line, plus the
+    rest of it when the rest asks something (ANSWER_READS_WHOLE_MESSAGE)."""
+    first = last_bot_line(history_text or "") or ""
+    if not ANSWER_READS_WHOLE_MESSAGE or "?" in first:
+        return first
+    whole = (recent_bot_messages(history_text or "", count=1) or [""])[0]
+    rest = _STANDING_OFFER.sub("", whole)
+    return rest if "?" in rest else first
+
+
 def answering_our_question(history_text: str, message: str) -> bool:
     """Whether this message is an answer to a question we just asked."""
-    previous = last_bot_line(history_text or "")
+    previous = pending_question_text(history_text or "")
     # `in`, not startswith: a list may open with one sentence before its head
     # (info_collector.WORKLOAD_LINE, 2026-10-29).
     asked_a_list = LIST_ANSWER_IS_AN_ANSWER and any(h in (previous or "") for h in _ANY_LIST_HEAD)
