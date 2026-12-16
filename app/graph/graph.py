@@ -695,6 +695,8 @@ def stale_intake_reset(
         "collected_since": None,
         "last_question": None,
         "missing_field_keys": [],
+        # A summary waiting on the client goes with the collection it summarised.
+        **({"confirmation": None} if settings.confirm_before_close_enabled else {}),
     }
 
 

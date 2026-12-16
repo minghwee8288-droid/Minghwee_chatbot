@@ -3880,3 +3880,100 @@ a home leave and the next questions were about one. Now the conversation moves t
 home leave only when the client says she is coming back ("she'll come back after a
 holiday", "it's just a home leave"), and to a replacement only when they ask for a
 new helper. "She won't come back" stays a send-back. No wording changed.
+
+## Confirmation before the closing, and the helper's registration close (16 December)
+
+### The details summary (`CONFIRM_BEFORE_CLOSE_ENABLED`)
+
+When an intake has everything it needs, the client is shown what we have before the
+closing message (timing, price or deferral, documents, next steps) and before the
+ticket is raised. Fixed text, built in code, not written by the model. PENDING THOMAS
+APPROVAL, every line in this section:
+
+```
+Thanks, <first name>. Here's what I have:
+1. <Label>: <their answer>
+2. ...
+Is everything correct? Just reply "yes", or tell me what you'd like to change.
+```
+
+Labels are short ("Help needed", "Children", "Household", "Home", "Pets",
+"Nationality preferred", "Budget", "Start date", "Experience", "Salary expected"...).
+Values are the client's own answers, first letter capitalised; a question asked and
+not answered reads `Not provided`. Never shown: anything filled from our records (hired
+before, where the helper came from, the WhatsApp number). No price, timing, documents
+or next steps.
+
+The client's reply:
+
+- `yes`, `correct`, `ok`, `looks good`, `yup`, a thumbs-up: the closing exactly as
+  before, and the ticket, on that turn.
+- A change ("actually 3 kids", "budget 700"): applied, then
+  ```
+  Updated. Here's what I have now:
+  1. ...
+  Is everything correct? Just reply "yes", or tell me what you'd like to change.
+  ```
+  A detail the change opens ("we have a dog" -> what kind) is in the list as
+  `Not provided` rather than asked on its own.
+- `no`, `wrong`: `No problem — what would you like to change?`
+- A question: answered by the model in one or two sentences, then the question line
+  above on its own.
+- Anything else: the question line again.
+
+Two rounds of changes at most; on a third the change is applied, the closing goes out
+and the ticket carries `Note for the team: The client asked for changes while
+confirming these details - please check them with the client.`
+
+Flows: new hire, direct hire, replacement, both transfers, work permit renewal,
+passport renewal, home leave, the helper's registration, send-back. Not complaints,
+a request to speak to someone, fee or salary questions, or anything that collects
+nothing.
+
+### The helper's registration close (`CANDIDATE_CLOSE_V2_ENABLED`)
+
+APPROVED. Sent when she confirms her details, as two WhatsApp messages, fixed text,
+English only. A helper mainly not writing English keeps the earlier close (the
+documents request in her language, then the model's closing message).
+
+Message 1:
+
+```
+Thanks, your registration is complete. It would be really helpful if you could send us the following things here on WhatsApp, either now or whenever you are ready:
+
+1. Your biodata (your full profile, with a photo if you have one).
+2. A 1–2 minute video in English introducing yourself. Please include your name, age, nationality, family background, work experience, and why you want to work in Singapore.
+
+A few tips for your video:
+   • Wear a neat, plain top with sleeves in a soft colour (no bright patterns or shiny jewellery).
+   • Tie your hair back.
+   • Record in a bright, quiet place facing the light, with your phone at eye level.
+3. 3–5 photos of dishes you have cooked, with the name of each dish, if you have any.
+4. Your passport photo page.
+5. Your highest education certificate (we need at least 8 years of formal education).
+
+Helper roles are live-in only, and cleaner roles are open only to certain nationalities under MOM rules. Our team will confirm which roles are available to you.
+
+Please feel free to send these details whenever you are ready. If you have any questions, we will be happy to help.
+```
+
+Message 2 (the reference sentence is left out when the ticket could not be created):
+
+```
+Here is what happens next:
+
+1. We look for employers whose household matches your experience and the work you can do.
+2. If an employer is interested, we arrange an interview, usually by WhatsApp video call if you are overseas.
+3. If you and the employer agree, you sign the job offer and employment contract.
+4. We apply to MOM for your Work Permit.
+5. Once the In-Principle Approval is ready, you sign it and complete the required embassy paperwork.
+6. We arrange your travel, meet you when you arrive in Singapore, and take you through your arrival formalities.
+
+Our agent will take it from here and keep you updated throughout the process.
+I've passed everything to our team, and a live agent will connect with you shortly. Your reference number is <REF>. Please quote it whenever you ask about your request.
+In the meantime, is there anything else I can help you with?
+```
+
+Her "all at once" list now has one question per numbered item (it had paired the
+rest-days and salary questions on item 6), under `ALL_AT_ONCE_FIX_ENABLED`. The
+employer lists keep their approved pairs.

@@ -43,6 +43,7 @@ from app.services import message as _msg  # noqa: E402
 from app.services import ticket as ticket_service  # noqa: E402
 from app.whapi.parser import IncomingMessage  # noqa: E402
 
+import contextlib  # noqa: E402
 import importlib  # noqa: E402
 
 import re  # noqa: E402
@@ -699,6 +700,7 @@ async def scenario_xing_chain() -> None:
     left = ticket_service.missing_fields("new_hiring", collected)
     prompts.clear()
     done = await run({**base, "collected_info": collected, "question_style": "all",
+                      "confirmation": {"service": "new_hiring", "status": "confirmed"}, 
                       "asked_field_counts": {k: 1 for k in collected},
                       "rag_matches": [{"id": "r", "similarity": 0.6}], "rag_context": "x",
                       "incoming_text": "as I said, later"},
@@ -711,6 +713,7 @@ async def scenario_xing_chain() -> None:
               and "start_timeline" in (done.get("missing_field_keys") or []))
         prompts.clear()
         done = await run({**base, "collected_info": collected, "question_style": "all",
+                          "confirmation": {"service": "new_hiring", "status": "confirmed"}, 
                           "asked_field_counts": {k: 2 for k in collected},
                           "flagged_once": ["final_check"],
                           "rag_matches": [{"id": "r", "similarity": 0.6}], "rag_context": "x",
@@ -900,14 +903,21 @@ async def scenario_15nov() -> None:
     cand.update({"full_name": "Siti", "nationality": "Indonesia"})
     cstate = {**base, "service_type": t.CANDIDATE_HIRING, "intent": t.CANDIDATE_HIRING,
               "contact_type": "candidate", "collected_info": cand,
+              "confirmation": {"service": "candidate_new_hiring", "status": "confirmed"}, 
               "asked_field_counts": {k: 1 for k in cand}, "question_style": "one",
               "rag_matches": [{"id": "r", "similarity": 0.6}], "rag_context": "x",
               "history_text": "Client: hi i need a job\nYou: What salary are you hoping for?",
               "incoming_text": "600"}
     prompts.clear()
+    # The documents request is the path the fixed close (CANDIDATE_CLOSE_V2,
+    # scenario_confirm) replaces; it is still the path with that switch off.
+    _cc_off = patch.object(importlib.import_module("app.graph.candidate_close"),
+                           "CANDIDATE_CLOSE_V2_ENABLED", False)
+    _cc_off.start()
     done = await collect(cstate, reply="Thanks, Siti - your registration is complete. Here is what happens next:\n"
                                        "1. Our team reviews it.\n\nI have passed everything to our team, and a "
                                        "live agent will connect with you shortly.")
+    _cc_off.stop()
     check("15 Nov 5: the document request comes just before her closing message",
           done.get("info_complete") and done.get("lead_replies") == [ico.JOBSEEKER_DOCS_REQUEST]
           and "registration is complete" in (done.get("reply") or ""))
@@ -1222,6 +1232,7 @@ async def scenario_direct_hire_summary() -> None:
             "conversation_id": 1, "phone": CLIENT, "contact_type": "employer",
             "intent": "direct_hiring", "service_type": "direct_hiring",
             "collected_service": "direct_hiring", "collected_info": collected,
+            "confirmation": {"service": "direct_hiring", "status": "confirmed"}, 
             "asked_field_counts": {k: 1 for k in collected} | {"update_channel": 1},
             "history_text": "You: Would you prefer updates by email, here on WhatsApp, or both?",
             "incoming_text": "whatsapp", "rag_matches": []})
@@ -1250,7 +1261,8 @@ async def scenario_direct_hire_intake() -> None:
 
     dh = {"conversation_id": 1, "phone": CLIENT, "contact_type": "employer",
           "intent": "direct_hiring", "service_type": "direct_hiring",
-          "collected_service": "direct_hiring", "question_style": "one", "rag_matches": []}
+          "collected_service": "direct_hiring", "question_style": "one", "rag_matches": [],
+          "confirmation": {"service": "direct_hiring", "status": "confirmed"}}
     asked = {"full_name": "VD", "helper_name": "Maria Santos Cruz", "helper_nationality": "Filipino",
              "helper_transfer_case": "no", "helper_availability": "in 2 weeks"}
 
@@ -1284,6 +1296,7 @@ async def scenario_direct_hire_intake() -> None:
     out, _ = await collect({"conversation_id": 1, "phone": CLIENT, "contact_type": "employer",
                             "intent": "passport_renewal", "service_type": "passport_renewal",
                             "collected_service": "passport_renewal", "collected_info": dict(pr),
+                            "confirmation": {"service": "passport_renewal", "status": "confirmed"}, 
                             "asked_field_counts": {k: 1 for k in pr}, "question_style": "one",
                             "rag_matches": [{"question": "x", "answer": "y", "similarity": 0.6}],
                             "history_text": "You: When does her passport expire?",
@@ -1338,6 +1351,7 @@ async def scenario_replacement_summary() -> None:
             "conversation_id": 1, "phone": CLIENT, "contact_type": "employer",
             "intent": "replacement", "service_type": "replacement",
             "collected_service": "replacement", "collected_info": dict(base),
+            "confirmation": {"service": "replacement", "status": "confirmed"}, 
             "asked_field_counts": {k: 1 for k in base}, "question_style": "all",
             "rag_matches": [], "history_text": "You: What are you looking for?",
             "incoming_text": "Filipino, 3 years of experience"})
@@ -3426,6 +3440,7 @@ async def scenario_dec2026() -> None:
           and "start" not in (out2.get("reply") or "").lower())
     done = await collect({**base, "intent": "send_back", "service_type": "send_back",
                           "collected_service": "send_back", "incoming_text": "end of this month",
+                          "confirmation": {"service": "send_back", "status": "confirmed"}, 
                           "history_text": hist, "collected_info": {"full_name": "Greta", "helper_name": "Jane"},
                           "asked_field_counts": {"full_name": 1, "helper_name": 1, "last_day": 1}},
                          extraction={"last_day": "end of this month"})
@@ -3892,6 +3907,385 @@ async def scenario_dec2026() -> None:
           fee["_route"] != "blocked_topic_responder")
 
 
+# --- 16 Dec 2026: a confirmation step before the closing, and the helper's
+#     registration close (CONFIRM_BEFORE_CLOSE, CANDIDATE_CLOSE_V2) -----------
+
+class ConfirmWorld:
+    """The real compiled graph on a MemorySaver thread: the real classifier,
+    retriever, collector, ticket creator, handover executor and run_turn
+    guards. The model, the knowledge-base search, the database and the ticket
+    insert are stubbed; each turn names what the classifier and the extractor
+    return, as a live model would."""
+
+    KB = {"question": "What happens next?", "similarity": 0.62,
+          "answer": "Our agent confirms the details with you and takes it from there."}
+
+    def __init__(self, service, contact="employer", intent=None):
+        self.service, self.contact = service, contact
+        self.intent = intent or service
+        self.model = _graph.build_graph(MemorySaver())
+        self.thread = f"cf-{id(self)}"
+        self.history: list[str] = []
+        self.tickets: list[dict] = []
+        self.sent: list[list[str]] = []
+        self.writes: list[str] = []
+
+    async def _create(self, **kw):
+        self.tickets.append(kw)
+        return {"id": f"tk-{len(self.tickets)}", "ticket_number": f"CB-2026-{600 + len(self.tickets):04d}"}
+
+    async def turn(self, text, ext=None, verdict=None, ticket_fails=False):
+        ico = importlib.import_module("app.graph.nodes.info_collector")
+        _tc = importlib.import_module("app.graph.nodes.ticket_creator")
+        _hx = importlib.import_module("app.graph.nodes.handover_executor")
+        _rr = importlib.import_module("app.graph.nodes.rag_retriever")
+        from app.db.supabase import db as _db
+        from app.services import rag as rag_service
+        verdict = dict(verdict or {"intent": self.intent, "service_type": self.service,
+                                   "confidence": 0.9})
+
+        async def classifier_model(system, user, *a, **kw):
+            return dict(verdict) if "intent" in system.lower() or "classif" in system.lower() \
+                else {"harm": False}
+
+        async def write(system_prompt, *a, **kw):
+            self.writes.append(system_prompt or "")
+            m = re.search(r'The office asks this as: "([^"]+)"', system_prompt or "")
+            if "has been shown the details they gave" in (system_prompt or ""):
+                return "Usually about 4 to 6 weeks."
+            if m:
+                return f"Got it. {m.group(1)}"
+            return ("Here is everything for your request:\n1. Our agent confirms the details.\n"
+                    "I've passed everything to our team, and a live agent will connect with you "
+                    "shortly. In the meantime, is there anything else I can help you with?")
+
+        async def create(**kw):
+            if ticket_fails:
+                return None
+            return await self._create(**kw)
+        payload = {"conversation_id": 88, "phone": CLIENT, "customer_name": "",
+                   "contact_type": self.contact, "blocked_topics": {}, "incoming_text": text,
+                   "history_text": "\n".join(self.history), "media_items": [], "prior_hires": 0}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(_graph, "_graph", self.model))
+            stack.enter_context(patch.object(_graph, "PREFETCH_SEARCH_EMBEDDING", False))
+            stack.enter_context(patch.object(importlib.import_module("app.graph.nodes.intent_classifier"),
+                                             "complete_json", new=classifier_model))
+            stack.enter_context(patch.object(ico, "complete", new=write, create=True))
+            stack.enter_context(patch.object(ico, "complete_json", new=AsyncMock(return_value=dict(ext or {})), create=True))
+            stack.enter_context(patch.object(ico, "SPECULATIVE_EXTRACTION", False))
+            stack.enter_context(patch.object(ico, "_open_lead_early", new=AsyncMock(return_value={})))
+            stack.enter_context(patch.object(_rr, "briefing_records", new=AsyncMock(return_value={})))
+            stack.enter_context(patch.object(rag_service, "search", new=AsyncMock(return_value=[dict(self.KB)])))
+            stack.enter_context(patch.object(rag_service, "embed_query", new=AsyncMock(return_value=[0.0] * 8)))
+            stack.enter_context(patch.object(_ct, "_ask_model", new=AsyncMock(return_value={"speaker": "unknown", "level": "none"})))
+            stack.enter_context(patch.object(_db, "table", new=MagicMock()))
+            stack.enter_context(patch.object(_db, "execute", new=AsyncMock(return_value=[])))
+            stack.enter_context(patch.object(_db, "select_one", new=AsyncMock(return_value=None)))
+            stack.enter_context(patch.object(_db, "select_many", new=AsyncMock(return_value=[])))
+            stack.enter_context(patch.object(_db, "update", new=AsyncMock(return_value=[])))
+            stack.enter_context(patch.object(_db, "insert", new=AsyncMock(return_value=None)))
+            stack.enter_context(patch.object(_db, "rpc", new=AsyncMock(return_value=None)))
+            stack.enter_context(patch.object(_tc.ticket_service, "create", new=create))
+            stack.enter_context(patch.object(_tc.ticket_service, "pick_ticket_to_update", new=AsyncMock(return_value=None)))
+            stack.enter_context(patch.object(_tc.assignment_service, "resolve_agent", new=AsyncMock(return_value=(None, "none"))))
+            stack.enter_context(patch.object(_tc, "_finish_lead", new=AsyncMock(return_value=None)))
+            stack.enter_context(patch.object(_tc, "_maybe_create_lead", new=AsyncMock(return_value=None)))
+            stack.enter_context(patch.object(_hx.handover_service, "log_escalation", new=AsyncMock(return_value={})))
+            result = await _graph.run_turn(self.thread, payload)
+        out = [*(result.get("lead_replies") or []), result.get("reply") or "",
+               *(result.get("extra_replies") or [])]
+        out = [m for m in out if m]
+        self.sent.append(out)
+        self.history.append(f"Client: {text}")
+        for m in out:
+            self.history.append(f"You: {m}")
+        return result, out
+
+
+async def _finish(world, values, verdict=None, limit=8):
+    """Answer the intake until the details list (or, with the switch off, the
+    closing) goes out: everything in one message first, then whatever single
+    question is still pending, as a client would."""
+    r, out = None, []
+    for _ in range(limit):
+        if r is not None and (r.get("info_complete") or (out and "Here's what I have" in out[-1])):
+            break
+        key = ((r or {}).get("last_question") or {}).get("key") if r is not None else None
+        if r is None:
+            msg, ext = ", ".join(values.values()), dict(values)
+        else:
+            msg = str(values.get(key) or "skip")
+            ext = {key: values[key]} if key in values else {}
+        r, out = await world.turn(msg, ext=ext, verdict=verdict)
+    return r, out
+
+
+def _details(ticket: dict) -> dict:
+    info = ticket.get("captured_info") or {}
+    return {**(info.get("details") or {}), **(info.get("notes") or {})}
+
+
+async def scenario_confirm() -> None:
+    """The confirmation step before the closing (Part A) and the helper's
+    registration close (Part B), replayed through the real graph."""
+    from app.graph import candidate_close as cc
+    from app.graph import confirm as cf
+    ico = importlib.import_module("app.graph.nodes.info_collector")
+    check("Confirm: both switches are on by default",
+          cf.CONFIRM_BEFORE_CLOSE_ENABLED and cc.CANDIDATE_CLOSE_V2_ENABLED
+          and settings.confirm_before_close_enabled and settings.candidate_close_v2_enabled)
+    Q = cf.QUESTION
+    nh = "new_hiring"
+    nh_all = {"requirement": "childcare", "children_detail": "2 kids, 3 and 5",
+              "household": "4, 2 adults and 2 children", "home_type": "condo",
+              "home_size": "3 bedrooms 2 bathrooms", "helper_room": "own room", "pets": "no",
+              "preferred_nationality": "Filipino", "helper_profile": "30-40, 3 years",
+              "hire_source": "experienced", "special_requirements": "no", "budget": "600",
+              "rest_day": "weekly day off", "start_timeline": "next month",
+              "referral_source": "Google"}
+
+    async def new_hire(world, name="Bella Tan"):
+        await world.turn("I want to hire a helper")
+        await world.turn(name, ext={"full_name": name})
+        return await world.turn("childcare for my 2 kids, all the rest below", ext=nh_all)
+
+    # 1. One by one -> the list -> "yes" -> the closing and one ticket.
+    w1 = ConfirmWorld(nh)
+    r, out = await new_hire(w1)
+    lst = out[-1] if out else ""
+    check("Confirm 1: the last answer gets the details list, not the closing",
+          lst.startswith("Thanks, Bella. Here's what I have:\n1. Name: Bella Tan\n")
+          and lst.rstrip().endswith(Q) and not w1.tickets and not r.get("info_complete"))
+    check("Confirm 1: ...short client labels, the client's own answers, no internal value or key",
+          "2. Help needed: Childcare" in lst and "Pets: No" in lst and "Budget: 600" in lst
+          and "Start date: Next month" in lst and "first time with us" not in lst
+          and "no placement on record" not in lst and "_" not in lst
+          and not re.search(r"\$\d|weeks|document|next step", lst, re.I))
+    r, out = await w1.turn("yes")
+    check("Confirm 1: 'yes' -> the closing exactly as before, and one ticket on this turn",
+          len(w1.tickets) == 1 and r.get("info_complete") and "Here's what I have" not in out[-1]
+          and "live agent will connect" in out[-1] and "CB-2026-0601" in out[-1])
+    check("Confirm 1: ...the ticket carries the confirmed answers",
+          _details(w1.tickets[0]).get("budget") == "600")
+
+    # 2. "all at once" -> one combined answer -> every field, skipped ones "Not provided".
+    w2 = ConfirmWorld(nh)
+    await w2.turn("I want to hire a helper")
+    await w2.turn("Greta", ext={"full_name": "Greta"})
+    await w2.turn("all at once")
+    some = {k: v for k, v in nh_all.items() if k not in ("budget", "referral_source", "rest_day")}
+    await w2.turn("childcare, 2 kids 3 and 5, 4 people, condo...", ext=some)
+    r, out = await w2.turn("skip the rest")
+    lst2 = out[-1] if out else ""
+    check("Confirm 2: all at once -> the list shows every field, the skipped ones 'Not provided'",
+          "Thanks, Greta. Here's what I have:\n1. Name: Greta" in lst2
+          and "Budget: Not provided" in lst2 and "Rest days: Not provided" in lst2
+          and "Help needed: Childcare" in lst2 and not w2.tickets)
+
+    # 3. A correction -> "Updated." + the new list -> "yes" -> closing and ticket with the new values.
+    w3 = ConfirmWorld(nh)
+    await new_hire(w3, "Kim Lee")
+    r, out = await w3.turn("actually 3 kids, and we have a dog",
+                           ext={"children_detail": "3 kids", "pets": "yes, a dog"})
+    upd = out[-1] if out else ""
+    check("Confirm 3: a correction -> 'Updated.' and the whole list again with the question",
+          upd.startswith("Updated. Here's what I have now:") and "Children: 3 kids" in upd
+          and "Pets: Yes, a dog" in upd and upd.rstrip().endswith(Q) and not w3.tickets)
+    check("Confirm 3: ...a detail the change opens (what kind of dog) is in the list, not asked alone",
+          "Pet details: Not provided" in upd)
+    r, out = await w3.turn("yes")
+    tk3 = _details(w3.tickets[0]) if w3.tickets else {}
+    check("Confirm 3: ...'yes' -> the closing and a ticket with the corrected values",
+          len(w3.tickets) == 1 and tk3.get("children_detail") == "3 kids"
+          and tk3.get("pets") == "yes, a dog")
+
+    # 4. "no" -> what to change -> "budget 700" -> updated list -> "correct" -> closing.
+    w4 = ConfirmWorld(nh)
+    await new_hire(w4, "Ann Koh")
+    r, out = await w4.turn("no")
+    check("Confirm 4: 'no' -> 'No problem - what would you like to change?'",
+          out == [cf.WHAT_TO_CHANGE] and not w4.tickets)
+    r, out = await w4.turn("budget 700", ext={"budget": "700"})
+    check("Confirm 4: ...'budget 700' -> the updated list", "Budget: 700" in out[-1]
+          and out[-1].startswith("Updated."))
+    r, out = await w4.turn("correct")
+    check("Confirm 4: ...'correct' -> the closing, the ticket with 700",
+          len(w4.tickets) == 1 and _details(w4.tickets[0]).get("budget") == "700")
+
+    # 5. A side question at the confirmation: answered, asked again, no ticket.
+    w5 = ConfirmWorld(nh)
+    await new_hire(w5, "Dan Lim")
+    r, out = await w5.turn("how long does it take?", verdict={"intent": "process_question",
+                                                              "service_type": nh, "confidence": 0.9})
+    check("Confirm 5: a side question -> answered, then the confirmation in one line, no ticket",
+          out and out[-1].startswith("Usually about 4 to 6 weeks.") and out[-1].rstrip().endswith(Q)
+          and "Here's what I have" not in out[-1] and not w5.tickets)
+    r, out = await w5.turn("ok")
+    check("Confirm 5: ...then 'ok' closes it", len(w5.tickets) == 1)
+
+    # 6. Loop limit: the 3rd round of changes closes, with the ticket note; never a 4th list.
+    w6 = ConfirmWorld(nh)
+    await new_hire(w6, "Lee")
+    lists = 1
+    for i, val in enumerate(("650", "700", "750"), 1):
+        r, out = await w6.turn(f"budget {val}", ext={"budget": val})
+        lists += sum("Here's what I have" in m for m in out)
+    tk6 = _details(w6.tickets[0]) if w6.tickets else {}
+    check("Confirm 6: the 3rd round of changes closes with the change applied and a note for the team",
+          len(w6.tickets) == 1 and tk6.get("budget") == "750"
+          and tk6.get(cf.NOTE_KEY) == cf.LOOP_NOTE and "Note for the team" in
+          ticket_service.compose_description(nh, "employer", tk6)
+          and "Note for the team" in (w6.tickets[0].get("description") or ""))
+    check("Confirm 6: ...the list was shown 3 times, never a 4th", lists == 3)
+
+    # 7. "ok" at the confirmation is yes (never silence, never the model).
+    w7 = ConfirmWorld(nh)
+    await new_hire(w7, "May")
+    r, out = await w7.turn("ok", verdict={"intent": "other", "service_type": None})
+    check("Confirm 7: a bare 'ok' at the confirmation is yes -> the closing and the ticket",
+          len(w7.tickets) == 1 and not r.get("suppress_reply") and out)
+    w7b = ConfirmWorld(nh)
+    await new_hire(w7b, "May")
+    r, out = await w7b.turn("\U0001F44D")
+    check("Confirm 7: ...and so is a thumbs-up", len(w7b.tickets) == 1)
+
+    # 8. Direct hire and replacement fixed summaries use the corrected values.
+    w8 = ConfirmWorld("direct_hiring")
+    await w8.turn("Im looking for direct hire")
+    await w8.turn("Tom Ng", ext={"full_name": "Tom Ng"})
+    await _finish(w8, {"helper_name": "Delorez Sanchex", "helper_nationality": "Myanmar",
+                       "helper_transfer_case": "no", "helper_availability": "next month",
+                       "helper_contact": "skip"})
+    await w8.turn("her name is Maria Cruz", ext={"helper_name": "Maria Cruz"})
+    r, out = await w8.turn("yes")
+    check("Confirm 8: direct hire's fixed summary is built from the corrected name",
+          len(w8.tickets) == 1 and "hiring Maria directly" in out[-1] and "Delorez" not in out[-1])
+    w8b = ConfirmWorld("replacement")
+    await w8b.turn("I want a replacement helper")
+    await w8b.turn("Ann Koh", ext={"full_name": "Ann Koh"})
+    await _finish(w8b, {"helper_name": "Siti", "helper_tenure": "2 years", "reason": "rude",
+                        "current_helper_exit": "going home", "timeline": "next month",
+                        "replacement_preferences": "Filipino"})
+    await w8b.turn("her name is Pogo actually", ext={"helper_name": "Pogo"})
+    r, out = await w8b.turn("yes")
+    check("Confirm 8: ...and replacement's from the corrected name",
+          len(w8b.tickets) == 1 and "replacing Pogo" in out[-1] and "Siti" not in out[-1])
+
+    # 9. Renewal, passport, home leave, transfer (both sides), send_back.
+    flows = {
+        "renewal": ("I want to renew my helper's work permit",
+                    {"helper_name": "Maria", "permit_expiry": "March next year"}, "employer", None),
+        "passport_renewal": ("renew my helper passport",
+                             {"helper_name": "Siti", "nationality": "Indonesian",
+                              "passport_expiry": "next year"}, "employer", None),
+        "home_leave": ("my helper needs home leave",
+                       {"helper_name": "Siti", "nationality": "Indonesian",
+                        "leave_dates": "she travels on 1 March and is back on 20 March",
+                        "leave_reason": "it is her regular yearly home leave"},
+                       "employer", None),
+        "transfer_employer": ("i want transfer helper",
+                              {"transfer_direction": "releasing my current helper to another employer",
+                               "helper_name": "Siti", "reason": "we are moving overseas"},
+                              "employer", "transfer"),
+        "send_back": ("i want to send back my helper",
+                      {"helper_name": "Jane", "last_day": "end of this month"}, "employer", "send_back"),
+    }
+    for svc, (opener, ext, contact, intent) in flows.items():
+        w = ConfirmWorld(svc, contact=contact, intent=intent)
+        await w.turn(opener, verdict={"intent": intent or svc, "service_type": intent or svc})
+        await w.turn("Lim Wei", ext={"full_name": "Lim Wei"},
+                     verdict={"intent": intent or svc, "service_type": intent or svc})
+        r, out = await _finish(w, ext, verdict={"intent": intent or svc, "service_type": intent or svc})
+        shown = bool(out) and "Here's what I have" in out[-1] and not w.tickets
+        r, out = await w.turn("yes", verdict={"intent": intent or svc, "service_type": intent or svc})
+        check(f"Confirm 9: {svc}: the list, then 'yes' -> the closing and one ticket",
+              shown and len(w.tickets) == 1 and "Here's what I have" not in out[-1])
+    wt = ConfirmWorld("transfer", contact="candidate")
+    tv = {"intent": "transfer", "service_type": "transfer", "contact_type": "candidate"}
+    await wt.turn("i want to transfer to a new employer, my employer agreed", verdict=tv)
+    r, out = await _finish(wt, {"helper_name": "Siti Rahayu", "reason": "my contract is ending",
+                                "permit_expiry": "May", "employer_consent": "yes, my employer agreed",
+                                "availability": "next month"}, verdict=tv)
+    shown = bool(out) and "Here's what I have" in out[-1] and "1. Name: Siti Rahayu" in out[-1]
+    r, out = await wt.turn("yes", verdict=tv)
+    check("Confirm 9: the helper's own transfer: the list ('Name' is hers), then the closing",
+          shown and len(wt.tickets) == 1)
+
+    # 10. A complaint (P1) and speak-to-staff: no confirmation step, unchanged.
+    cw = ComplaintWorld()
+    _, p1 = await cw.turn("my employer beat me and i am bleeding",
+                          llm={"speaker": "helper", "level": "P1", "types": ["assault"]})
+    check("Confirm 10: a P1 complaint gets its template at once, no details list",
+          "Here's what I have" not in p1 and cw.ticket() is not None)
+    world = ConfirmWorld(nh)
+    st, out = await world.turn("I need to talk to Shirley", verdict={"intent": "other",
+                                                                     "service_type": None})
+    check("Confirm 10: ...and 'talk to Shirley' is handed over with no details list",
+          out and "Here's what I have" not in out[-1] and len(world.tickets) == 1)
+
+    # 11. The helper's registration (live CB-2026-0334): all at once, 13 years' experience.
+    cand = {"nationality": "Philippines", "age": "34", "work_scope": "childcare and eldercare",
+            "experience": "13 years", "experience_field": "childcare, eldercare",
+            "current_location": "Philippines", "availability": "next month",
+            "duties_willing": "none", "pet_comfort": "yes", "room_sharing": "own room",
+            "rest_day_preference": "weekly day off", "expected_salary": "SGD 700"}
+    wc = ConfirmWorld("candidate_new_hiring", contact="candidate", intent="candidate_registration")
+    cv = {"intent": "candidate_registration", "service_type": "candidate_new_hiring"}
+    await wc.turn("hi i need a job", verdict=cv)
+    await wc.turn("Tulip", ext={"full_name": "Tulip"}, verdict=cv)
+    r, out = await wc.turn("all at once", verdict=cv)
+    listed = out[-1] if out else ""
+    items = re.findall(r"(?m)^(\d+)\. (.*)$", listed)
+    check("Confirm 12: the candidate 'all at once' list has one question per numbered item",
+          len(items) >= 10 and all(t.count("?") == 1 for _, t in items)
+          and not any("rest days" in t and "salary" in t for _, t in items))
+    r, out = await _finish(wc, cand, verdict=cv)
+    clst = out[-1] if out else ""
+    check("Confirm 11: her answers -> the details list first (Experience: 13 years), no ticket",
+          clst.startswith("Thanks, Tulip. Here's what I have:") and "Experience: 13 years" in clst
+          and not wc.tickets)
+    r, out = await wc.turn("yes", verdict=cv)
+    m2 = cc.message_2("`CB-2026-0601`")
+    check("Confirm 11: 'yes' -> Message 1 then Message 2, exactly as written, two messages",
+          out == [cc.MESSAGE_1, m2] and len(wc.tickets) == 1)
+    check("Confirm 11: ...numbering 1-5 and 1-6 survives, the tips use '•', the reference once",
+          re.findall(r"(?m)^(\d+)\. ", out[0]) == ["1", "2", "3", "4", "5"]
+          and re.findall(r"(?m)^(\d+)\. ", out[1]) == ["1", "2", "3", "4", "5", "6"]
+          and out[0].count("   • ") == 3 and "*" not in "".join(out)
+          and "".join(out).count("CB-2026-0601") == 1 and "CB-2026" not in out[0]
+          and "documents request" not in "".join(out) and "Before I tell you" not in "".join(out))
+    wcf = ConfirmWorld("candidate_new_hiring", contact="candidate", intent="candidate_registration")
+    await wcf.turn("hi i need a job", verdict=cv)
+    await wcf.turn("Tulip", ext={"full_name": "Tulip"}, verdict=cv)
+    await _finish(wcf, cand, verdict=cv)
+    r, out = await wcf.turn("yes", verdict=cv, ticket_fails=True)
+    check("Confirm 11: ...no ticket -> Message 2 without the reference sentence, the rest kept",
+          out == [cc.MESSAGE_1, cc.message_2(None)] and "reference" not in out[1])
+
+    # 13. Each switch off = the earlier behaviour exactly.
+    with patch.object(cf, "CONFIRM_BEFORE_CLOSE_ENABLED", False):
+        w13 = ConfirmWorld(nh)
+        r, out = await new_hire(w13, "Bella Tan")
+    check("Confirm 13: CONFIRM_BEFORE_CLOSE off -> the closing and the ticket on the last answer",
+          len(w13.tickets) == 1 and "Here's what I have" not in out[-1]
+          and "confirmation" not in r or r.get("confirmation") is None)
+    with patch.object(cf, "CONFIRM_BEFORE_CLOSE_ENABLED", False), \
+         patch.object(cc, "CANDIDATE_CLOSE_V2_ENABLED", False):
+        w13c = ConfirmWorld("candidate_new_hiring", contact="candidate", intent="candidate_registration")
+        await w13c.turn("hi i need a job", verdict=cv)
+        await w13c.turn("Tulip", ext={"full_name": "Tulip"}, verdict=cv)
+        r, out = await _finish(w13c, cand, verdict=cv)
+    check("Confirm 13: both off -> the documents request and the model-written closing, as before",
+          len(out) == 2 and out[0] == ico.JOBSEEKER_DOCS_REQUEST and out[1] != cc.message_2(None))
+    with patch.object(ico, "ALL_AT_ONCE_FIX_ENABLED", False):
+        merged, _ = ico.all_questions_message(
+            ticket_service.missing_fields("candidate_new_hiring", {"full_name": "T"}),
+            {"full_name": "T"}, first=True)
+    check("Confirm 13: ALL_AT_ONCE_FIX off -> the candidate list pairs rest days and salary again",
+          any("rest days" in ln and "salary" in ln for ln in merged.splitlines()))
+
+
 async def main() -> int:
     for scenario in (scenario_defaults, scenario_receipt_chat_kind, scenario_ticket_closed,scenario_staff_then_okay, scenario_internal_number, scenario_quoted_reply,
                      scenario_ticket_picked_up, scenario_stale_intake, scenario_helper_rights,
@@ -3905,7 +4299,7 @@ async def main() -> int:
                      scenario_complaint_triage,
                      scenario_complaint_warm, scenario_complaint_name,
                      scenario_complaint_webhook,
-                     scenario_call_context, scenario_dec2026):
+                     scenario_call_context, scenario_dec2026, scenario_confirm):
         try:
             await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name

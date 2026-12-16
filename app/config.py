@@ -366,6 +366,14 @@ class Settings(BaseSettings):
     # question wherever it sits in our last message, not only on its first line
     # (multi-line replies end with the question). False = first line only.
     answer_reads_whole_message_enabled: bool = True
+    # 16 Dec 2026: every intake shows the client what was collected and asks
+    # "Is everything correct?" before the closing message and the ticket.
+    # False = the closing and the ticket on the last answer, as before.
+    confirm_before_close_enabled: bool = True
+    # 16 Dec 2026: a job seeker's registration closes on two fixed messages
+    # (what to send us, then what happens next with her reference). False =
+    # the documents request and the model-written closing, as before.
+    candidate_close_v2_enabled: bool = True
 
     # The WhatsApp Business app can send greeting and away messages by itself.
     # They arrive as outbound messages the bot did not send, which the agent

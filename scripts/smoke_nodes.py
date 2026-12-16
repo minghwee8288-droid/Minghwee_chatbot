@@ -1442,6 +1442,46 @@ CASES = [
       "_stub_reply": _RENEWAL_BRIEFING_REPLY,
       "_expect_reply": "$695",
       "_forbid_prompt": "SHOULD NOT BE FETCHED"}),
+    # 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): the same renewal, unconfirmed - the
+    # last answer gets the details to confirm, not the briefing, and no ticket.
+    ("info_collector", "confirm: the last answer gets the details list, not the closing",
+     {"intent": "renewal", "service_type": "renewal", "contact_type": "employer",
+      "_unconfirmed": True, "incoming_text": "in 3 weeks",
+      "history_text": "You: When does her work permit expire?",
+      "collected_info": {"full_name": "VD", "helper_name": "Devi",
+                         "helper_from_us": "hired elsewhere - no placement on record"},
+      "asked_field_counts": {"full_name": 1, "helper_name": 1, "permit_expiry": 1},
+      "rag_context": _RENEWAL_BRIEFING_ROWS,
+      "_stub_extraction": {"permit_expiry": "in 3 weeks"},
+      "_stub_reply": _RENEWAL_BRIEFING_REPLY,
+      "_expect_reply": "Here's what I have:\n1. Name: VD\n2. Helper's name: Devi\n3. Work Permit expiry: In 3 weeks",
+      "_forbid_reply": "$695",
+      "_expect_state": {"info_complete": False}}),
+    ("info_collector", "confirm: 'yes' to the details closes with the briefing",
+     {"intent": "renewal", "service_type": "renewal", "contact_type": "employer",
+      "_unconfirmed": True, "incoming_text": "yes",
+      "confirmation": {"service": "renewal", "status": "pending", "changes": 0},
+      "history_text": "You: Thanks, VD. Here's what I have:",
+      "collected_info": {"full_name": "VD", "helper_name": "Devi", "permit_expiry": "in 3 weeks",
+                         "helper_from_us": "hired elsewhere - no placement on record"},
+      "asked_field_counts": {"full_name": 1, "helper_name": 1, "permit_expiry": 1},
+      "rag_context": _RENEWAL_BRIEFING_ROWS,
+      "_stub_reply": _RENEWAL_BRIEFING_REPLY,
+      "_expect_reply": "$695",
+      "_expect_state": {"info_complete": True}}),
+    ("info_collector", "confirm: a change is applied and the list shown again",
+     {"intent": "renewal", "service_type": "renewal", "contact_type": "employer",
+      "_unconfirmed": True, "incoming_text": "her name is Devi Lal",
+      "confirmation": {"service": "renewal", "status": "pending", "changes": 0},
+      "history_text": "You: Thanks, VD. Here's what I have:",
+      "collected_info": {"full_name": "VD", "helper_name": "Devi", "permit_expiry": "in 3 weeks",
+                         "helper_from_us": "hired elsewhere - no placement on record"},
+      "asked_field_counts": {"full_name": 1, "helper_name": 1, "permit_expiry": 1},
+      "rag_context": _RENEWAL_BRIEFING_ROWS,
+      "_stub_extraction": {"helper_name": "Devi Lal"},
+      "_expect_reply": "Updated. Here's what I have now:",
+      "_forbid_reply": "$695",
+      "_expect_state": {"info_complete": False}}),
     # ...and the HELPER's own closing message is written to her (4551,
     # 2026-10-08): no fee, her documents only, wait for her employer to
     # confirm before buying the ticket. Complete, so a briefing is built.
@@ -5786,6 +5826,18 @@ async def _run_case(node, label, overrides):
         _ac = state.get("asked_field_counts") or {}
         if "special_duties" in _ac:
             state["asked_field_counts"] = {**_ac, "special_requirements": _ac["special_duties"]}
+    # 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): the closing now follows the client's
+    # "yes" to the details summary. A collector state written to test the
+    # closing has, by then, been confirmed; a state marked _unconfirmed is the
+    # turn the summary is shown on (the confirmation states below).
+    unconfirmed = state.pop("_unconfirmed", False)
+    if node == "info_collector" and not unconfirmed and "confirmation" not in state:
+        from app.graph import confirm as _cf
+        from app.graph.state import effective_contact_type as _ect
+        _svc = _t.resolve_service(state.get("service_type"), _ect(state))
+        # Not on a switch turn: a new request has nothing confirmed yet.
+        if _cf.CONFIRM_BEFORE_CLOSE_ENABLED and state.get("collected_service") in (None, _svc):
+            state["confirmation"] = {"service": _svc, "status": "confirmed"}
     # A state may name the reply the model would have written, so a guard
     # that only fires on particular WORDS can be executed rather than only
     # unit-tested. Added 2026-09-10 for the hiring-cost guard, which had

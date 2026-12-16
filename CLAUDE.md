@@ -98,6 +98,10 @@ app/
                      (SPEAK_TO_STAFF_ENABLED)
     corrections.py   "I don't need X" drops X; the third ask goes to the team
                      (CORRECTION_GUARD_ENABLED)
+    confirm.py       the details summary before the closing: labels, the list, what
+                     a reply means (CONFIRM_BEFORE_CLOSE_ENABLED)
+    candidate_close.py  a helper's registration closes on two fixed messages
+                     (CANDIDATE_CLOSE_V2_ENABLED)
     llm.py           OpenRouter via langchain_openai; complete() / complete_json()
     checkpointer.py  rewrites LangGraph SQL to cb_-prefixed tables
     nodes/           intent_classifier, rag_retriever, response_generator,
@@ -804,6 +808,8 @@ because the lead is opened early and the ticket is created much later.
 | On a send-back, an unanswered question is asked again before the next | `info_collector` (`not_an_answer` exception) + `send_back.REASK` (`SEND_BACK_INTENT_ENABLED`) | Live 16 Dec: "i do not need her anymore" to the name question moved on to the helper's name (`NO_QUESTION_TWICE`, 3+ words), and the name came a turn later. On send-back only, it is asked again in other words; the third ask still goes to the team. Other flows keep `NO_QUESTION_TWICE`. |
 | A send-back in progress is never switched by the model's word alone | `intent_classifier._after_the_model` + `send_back.changes_to_home_leave` (`SEND_BACK_INTENT_ENABLED`) | Live on eb10b39: the client's name "greta" came back `home_leave` (0.94; 0.97-0.99 replayed) and the collector cleared the send-back ("To arrange the home leave...", "which country is Jane from?"). The answer-to-our-question rule did not hold it because `last_bot_line` reads a message's FIRST line, and the multi-line re-ask's first line has no "?". While `service_type` or `collected_service` (the bot's own checkpoint, never the portal column, which drops `send_back`) is send_back, a model `home_leave`, `replacement` or `new_hiring` is held unless the client says she is coming back (home leave, holiday, "come back", not "won't come back") or asks for a new helper; that clear switch also gets past the answer rule. |
 | An answer to our question is read against the question wherever it sits in our last message | `guards.pending_question_text` in `answering_our_question` (`ANSWER_READS_WHOLE_MESSAGE_ENABLED`) | Only a message's first line carries "You:", so `last_bot_line` missed the question at the end of a multi-line reply: 19 of 102 question-asking replies in the replays, on eight services (every "Thanks, X. To arrange..." opening, Thomas's intake message, the send-back opening). On those turns any model slip switched the service. The first line is still read as before; the rest counts only when it asks something other than the standing "anything else?" offer, so a closing briefing is not a question to answer. Read by the classifier's answer rule, `route_after_rag`'s money diversion and the collector's question check. |
+| No closing message and no ticket until the client confirms what we collected | `app/graph/confirm.py` + `info_collector` (the step before the completion branch) + `intent_classifier._confirm_reply` (`CONFIRM_BEFORE_CLOSE_ENABLED`) | 16 Dec 2026. New hire, direct hire, replacement, both transfers, work permit and passport renewal, home leave, the helper's registration and send-back: the last answer gets "Thanks, <Name>. Here's what I have:", the numbered details (short labels, the client's own answers, `Not provided` for one asked and not answered, nothing filled from our records) and "Is everything correct?". A bare yes / ok / thumbs-up is the confirmation (never silence, never the model) and the closing goes out as before, with the ticket. A change is applied and the list shown again ("Updated."); a detail the change opens is shown as `Not provided`, not asked alone; "no" asks what to change; a question is answered and the confirmation asked again. The third round of changes closes with a `confirmation_note` on the ticket. Complaints, speak-to-staff, fee/salary enquiries and services with no fields close as before. Held in `state.confirmation`, cleared on a switch and by the stale-intake reset. |
+| A helper's registration closes on two fixed messages | `app/graph/candidate_close.py` (`MESSAGE_1`, `message_2`) from `info_collector`, reference by `ticket_creator` (`CANDIDATE_CLOSE_V2_ENABLED`) | 16 Dec 2026 (live CB-2026-0334). After she confirms: what to send us (1-5, the video tips as `•`), then what happens next (1-6) with "Your reference number is <REF>..." once; without a ticket that sentence is left out. Approved text, `reply_is_fixed`, so no list guard renumbers it. English only; a helper mainly not writing English keeps the translated documents request and the model's closing. Her all-at-once list has one question per item (`ALL_AT_ONCE_FIX_ENABLED`). |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1228,6 +1234,11 @@ Easy to get wrong:
   day (a model `home_leave` never ends a send-back in progress) is under
   `SEND_BACK_INTENT_ENABLED`; no new setting. `ANSWER_READS_WHOLE_MESSAGE_ENABLED` (default
   true; `false` = the answer rule reads only the first line of our last message, as before).
+  The same day, two more settings, default true: `CONFIRM_BEFORE_CLOSE_ENABLED` (`false` = the
+  closing and the ticket on the last answer, no details summary, as before) and
+  `CANDIDATE_CLOSE_V2_ENABLED` (`false` = a job seeker's documents request and the
+  model-written closing, as before). Verified: both off = the 72b3b98 replays and smoke states
+  byte for byte; with every switch off as well, the all-off baseline.
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2245,6 +2256,25 @@ Ordered by what will hurt first.
     question is answered, not held. The "Dropping service_type='send_back'" log line is the
     portal column only: the bot never reads that column back.
 
+61. **Confirmation before the closing (2026-12-16): what is still open.** (a) PENDING THOMAS
+    APPROVAL: every line of the details summary (the heading, the labels, "Updated.", "No
+    problem — what would you like to change?", the question line, the ticket note). The
+    helper's two closing messages are APPROVED and to be shown to him. (b) **A client who never
+    answers "Is everything correct?" gets no ticket.** The lead was opened early with the name
+    only; the answers reach the lead (`_finish_lead`) and an agent (the ticket) only at the
+    closing, so until then they sit in the checkpoint alone. If the client writes again within
+    `INTAKE_STALE_HOURS` (6), the summary is still pending and "yes" closes it. After that the
+    stale-intake reset drops the collection (and the pending summary) and the next message
+    starts fresh, so the answers are lost. Proposed, not built (no timer): exempt a pending
+    summary from the stale reset, and on the first message after the window raise the ticket
+    from the details as shown, marked "not confirmed by the client", before handling the
+    message. (c) A helper mainly not writing English keeps the earlier close; the summary itself
+    is English for everyone. (d) A bare "none" inside a combined reply ("8. none" to the extra
+    duties) is dropped by the extractor's cleaning and shows as `Not provided`; pre-existing,
+    the client can correct it on the summary. (e) The live-model harness (outside the repo)
+    passed hostnames to its allowlist as bytes and so refused OpenRouter; fixed for this
+    change's live check. Earlier live checks run with it may not have reached the model.
+
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
 arrives. Gathered here so they are asked in one conversation instead of rediscovered one
@@ -2701,6 +2731,28 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-16** - **A details summary before every intake's closing, and the helper's
+  registration close as two fixed messages** (`CONFIRM_BEFORE_CLOSE_ENABLED`,
+  `CANDIDATE_CLOSE_V2_ENABLED`). Rules in section 5, open items in 9.61, wording in prompt.md.
+  Mapped first: every intake closes in `info_collector`'s completion branch (the fixed direct-hire
+  and replacement summaries, send-back's `CLOSING`, the candidate briefing and the documents
+  request included), and `route_after_collector` sends `info_complete` to `ticket_creator`, then
+  `handover_executor`. The summary is a return before that branch, so the ticket and the closing
+  come only after the client's yes. Also fixed: the candidate all-at-once list paired the rest
+  days and salary on item 6 (live CB-2026-0334); one question per item now
+  (`ALL_AT_ONCE_FIX_ENABLED`). Found while replaying: a correction that opens a detail ("we have a
+  dog") was sent as its own "few more" list in all-at-once mode, which swallowed the yes; it is
+  shown as `Not provided` in the summary instead. Verified: `selfcheck_golive` 506 -> 544
+  (`scenario_confirm`, the 13 tests, through the real compiled graph on a MemorySaver thread);
+  `smoke_nodes` 802 -> 805 (three confirmation states; the closing states are marked confirmed
+  in the harness); flows 963, reset_ui 47, resilience 244, recognition the same two standing
+  findings, suggest 129, help 61, kb_prep 52. Both switches off = the 72b3b98 replays (28) and
+  smoke states (265) byte for byte; every switch off = the all-off baseline. On: only closing
+  turns differ (the renewal replay's last turn, the candidate closing state). Five faults
+  injected (no summary, ticket before confirmation, correction ignored, the two messages
+  reordered, renumbered), five red. Real model (OpenRouter only, fake DB and KB, no Whapi),
+  cases 1, 3, 4, 5, 11 once: as intended. No production reads or writes.
 
 - **2026-12-16** - **The answer rule reads the question wherever it sits in our last message**
   (`ANSWER_READS_WHOLE_MESSAGE_ENABLED`). The send-back fix above found that

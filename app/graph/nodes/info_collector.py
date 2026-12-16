@@ -83,6 +83,8 @@ from app.graph.state import CLEAR_KEY, RESET_KEY, ConversationState, effective_c
 from app.graph import corrections as _corrections
 from app.graph import names as _names
 from app.graph import send_back as _send_back
+from app.graph import confirm as _confirm
+from app.graph import candidate_close as _candidate_close
 from app.graph.language import mainly_non_english, reply_language
 from app.services import lead as lead_service
 from app.services import ticket as ticket_service
@@ -1434,6 +1436,16 @@ def _with_push_name(
 
 
 FALLBACK_QUESTION = "Sorry, could you tell me a bit more about what you need?"
+# CONFIRM_BEFORE_CLOSE: a question asked while confirming the details. PENDING
+# THOMAS APPROVAL.
+_CONFIRM_ANSWER_INSTRUCTION = (
+    "The client has been shown the details they gave and asked to confirm them, and "
+    "has asked a question instead. Answer that question in one or two sentences, from "
+    "the records above only. Do not ask any question, do not repeat or summarise their "
+    "details, and do not say anything about a handover - the confirmation question is "
+    "added after your answer."
+)
+
 FALLBACK_CLOSING = (
     "Noted, thanks for the details. I've passed this to our team and a live agent "
     "will connect with you shortly. Anything else I can help you with?"
@@ -2910,7 +2922,16 @@ def list_line_keys(missing: list[ticket_service.Field],
                    collected: dict[str, Any]) -> list[list[str]]:
     """The field keys on each numbered line of the 'all at once' list."""
     groups, i = [], 0
+    # Live, CB-2026-0334: the candidate list merged two questions into item 6
+    # ("How would you like your rest days to work? ... What monthly salary are
+    # you hoping for?"). Her list has one question per numbered item
+    # (ALL_AT_ONCE_FIX_ENABLED); the employer lists keep their pairs.
+    candidate = {id(f) for f in ticket_service.fields_for(ticket_service.CANDIDATE_HIRING)}
     while i < len(missing):
+        if ALL_AT_ONCE_FIX_ENABLED and id(missing[i]) in candidate:
+            groups.append([missing[i].key])
+            i += 1
+            continue
         partner = ticket_service.paired_field(missing[i], missing[i:], collected)
         groups.append([missing[i].key] + ([partner.key] if partner else []))
         i += 1 + (1 if partner else 0)
@@ -5169,6 +5190,13 @@ async def info_collector(state: ConversationState) -> dict[str, Any]:
         and not str((state.get("collected_info") or {}).get(pending) or "").strip()
         and not (result.get("collected_info") or {}).get(RESET_KEY)
     )
+    # A confirmation turn (CONFIRM_BEFORE_CLOSE) is the details list as written;
+    # a question passed to the team goes on its own line above it.
+    if isinstance(result.get("last_question"), dict) and result["last_question"].get("confirm"):
+        if passed and (result.get("reply") or "").strip():
+            result["reply"] = f"{_corrections.PASS_TO_TEAM}\n\n{result['reply']}"
+            result["last_question"] = {**result["last_question"], "text": result["reply"]}
+        return result
     if passed and (result.get("reply") or "").strip():
         # Live, 16 Dec 2026: the line came in front of the model's whole reply,
         # which went on to explain the question being dropped. Now the line and
@@ -5312,6 +5340,10 @@ async def _info_collector(state: ConversationState) -> dict[str, Any]:
         result = {**result, "question_style": "all"}
     if switched and result.get("collected_service") == service_type:
         result = {**result, "collected_since": _first_line(state.get("incoming_text"))}
+    # A summary shown for the request the client has just left is not waiting
+    # on them any more (CONFIRM_BEFORE_CLOSE).
+    if switched and state.get("confirmation") and "confirmation" not in result:
+        result = {**result, "confirmation": None}
     if restart_key:
         done = (state.get("completed_topics") or {}).get(restart_key) or {}
         result = {
@@ -6446,6 +6478,12 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
     # asked every question as "you" (HELPER_QUESTIONS_SECOND_PERSON).
     if HELPER_QUESTIONS_SECOND_PERSON and (leave_by_helper or whose_passport == "sender"):
         missing = [for_herself(f) for f in missing]
+    # CONFIRM_BEFORE_CLOSE: while the details summary waits on the client, a
+    # detail a change has just opened ("we have a dog" -> what kind?) is not
+    # asked on its own, one by one or in the list - it is in the summary as
+    # "Not provided", for them to fill.
+    if missing and not switched and _confirm.pending(state, service_type):
+        missing = []
 
     # The lead is opened the moment the client has given a name, not at the end
     # of collection. A client who answers two questions and then stops used to
@@ -7182,7 +7220,8 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
     # once more, all together in one message; then the collection closes either
     # way. Never a third ask: a field asked twice already is left as it is.
     if (ALL_AT_ONCE_FIX_ENABLED and style == "all"
-            and "final_check" not in (state.get("flagged_once") or [])):
+            and "final_check" not in (state.get("flagged_once") or [])
+            and not (_confirm.pending(state, service_type) and not switched)):
         lacking = [
             f for f in ticket_service.applicable_fields(service_type, collected)
             if not f.optional and str(collected.get(f.key) or "").strip() == UNANSWERED
@@ -7209,6 +7248,87 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
                 "needs_handover": bool(state.get("needs_handover")),
                 "flagged_once": ["final_check"],
             }
+
+    # 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): everything is in, so the client sees
+    # what we have and confirms it before the closing message and the ticket.
+    # A yes falls through to the closing exactly as before; a change is applied
+    # and the list shown again (two rounds at most); on the third change the
+    # request closes with a note on the ticket. See app/graph/confirm.py.
+    confirmation_update: dict[str, Any] = {}
+    if (_confirm.CONFIRM_BEFORE_CLOSE_ENABLED and service_type in _confirm.CONFIRM_SERVICES
+            and ticket_service.fields_for(service_type)
+            and not _confirm.confirmed(state, service_type)):
+        conf = _confirm.pending(state, service_type) if not switched else None
+        message = state.get("incoming_text") or ""
+        rounds = int((conf or {}).get("changes") or 0)
+        confirm_fixed = {"reply_is_fixed": True}
+
+        def _confirm_turn(reply: str, record: dict[str, Any], fixed: bool = True) -> dict[str, Any]:
+            return {
+                **lead_fields,
+                "collected_info": carry,
+                "service_type": service_type,
+                "collected_service": service_type,
+                "asked_field_counts": counts,
+                "missing_field_keys": [],
+                "info_complete": False,
+                "reply": reply,
+                "last_question": {"key": "", "confirm": True, "text": reply},
+                "needs_handover": bool(state.get("needs_handover")),
+                "flagged_once": passport_flags,
+                "confirmation": record,
+                **(confirm_fixed if fixed else {}),
+            }
+
+        changed = _confirm.changed_keys(service_type, previous, collected) if conf else []
+        collected, carry = dict(collected), dict(carry)
+        if conf is None:
+            # The last answer is in: the list, once. A question asked with it is
+            # answered first.
+            answer = ""
+            if client_asked:
+                answer = await _write(state, system_prompt_state, _CONFIRM_ANSWER_INSTRUCTION,
+                                      fallback="", max_sentences=2)
+            summary = _confirm.summary_message(service_type, collected, asked)
+            logger.info("Conversation %s: %s complete - showing the details to confirm",
+                        state.get("conversation_id"), service_type)
+            return _confirm_turn(f"{answer.strip()}\n\n{summary}" if answer.strip() else summary,
+                                 {"service": service_type, "status": "pending", "changes": 0},
+                                 fixed=not answer.strip())
+        if _confirm.confirms(message):
+            # A bare yes closes with the details exactly as shown: anything the
+            # extractor read into "yes" or "ok" is not a change the client made.
+            for key in changed:
+                collected[key] = previous.get(key)
+                carry.pop(key, None)
+            confirmation_update = {"confirmation": {**conf, "status": "confirmed"}}
+            logger.info("Conversation %s: the client confirmed the %s details - closing",
+                        state.get("conversation_id"), service_type)
+        elif changed:
+            rounds += 1
+            if rounds > _confirm.MAX_CHANGE_ROUNDS:
+                carry = {**carry, _confirm.NOTE_KEY: _confirm.LOOP_NOTE}
+                collected = {**collected, _confirm.NOTE_KEY: _confirm.LOOP_NOTE}
+                confirmation_update = {"confirmation": {**conf, "status": "confirmed",
+                                                        "changes": rounds}}
+                logger.info("Conversation %s: a third round of changes to %s - applied, "
+                            "closing with a note for the team", state.get("conversation_id"),
+                            service_type)
+            else:
+                logger.info("Conversation %s: the client changed %s - showing the list again",
+                            state.get("conversation_id"), ", ".join(changed))
+                return _confirm_turn(
+                    _confirm.summary_message(service_type, collected, asked, lead=_confirm.UPDATED),
+                    {**conf, "changes": rounds})
+        elif client_asked:
+            answer = await _write(state, system_prompt_state, _CONFIRM_ANSWER_INSTRUCTION,
+                                  fallback="", max_sentences=2)
+            reply = f"{answer.strip()}\n\n{_confirm.QUESTION}" if answer.strip() else _confirm.QUESTION
+            return _confirm_turn(reply, conf, fixed=not answer.strip())
+        elif _confirm.denies(message):
+            return _confirm_turn(_confirm.WHAT_TO_CHANGE, conf)
+        else:
+            return _confirm_turn(_confirm.QUESTION, conf)
 
     # A service that asks nothing at all (direct hiring, a supplier offering a
     # helper) has not "got everything it needs" — it never wanted anything. Told
@@ -7251,6 +7371,34 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
                if line.startswith("Client:")]))
         else ""
     )
+    # 16 Dec 2026 (CANDIDATE_CLOSE_V2): a job seeker's registration closes on
+    # two fixed messages - what to send us, then what happens next with her
+    # reference (ticket_creator writes it in). English only; a candidate mainly
+    # not writing English keeps the documents request and the model's closing.
+    if (_candidate_close.CANDIDATE_CLOSE_V2_ENABLED
+            and service_type == ticket_service.CANDIDATE_HIRING and not briefing_waits
+            and not mainly_non_english(" ".join(
+                [state.get("incoming_text") or ""]
+                + [line[len("Client:"):] for line in (state.get("history_text") or "").splitlines()
+                   if line.startswith("Client:")]))):
+        logger.info("Conversation %s finished collection for %s (fixed closing): %s",
+                    state.get("conversation_id"), service_type,
+                    ticket_service.summarize(service_type, collected))
+        return {
+            **lead_fields,
+            "collected_info": carry,
+            "service_type": service_type,
+            "collected_service": service_type,
+            "asked_field_counts": counts,
+            "missing_field_keys": [],
+            "info_complete": True,
+            "reply": _candidate_close.message_2(None),
+            "lead_replies": [_candidate_close.MESSAGE_1],
+            "reply_is_fixed": True,
+            "flagged_once": passport_flags,
+            "briefed_services": [service_type],
+            **confirmation_update,
+        }
     # It needs no retrieved records, so it is a briefing even when none came back.
     briefing_due = briefing_due or bool(fixed_summary)
     reply = fixed_summary if fixed_summary else complaint_closing(
@@ -7373,6 +7521,7 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
         # alone. Never recorded when the briefing did not survive the guards.
         "briefed_services": [service_type] if (briefing_due and not briefing_lost) else [],
         **({"lead_replies": lead_replies} if lead_replies else {}),
+        **confirmation_update,
     }
 
 

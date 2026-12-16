@@ -3343,6 +3343,9 @@ _DETAIL_LABELS = {
     "care_type": "Care type",
     "first_time_hire": "Hired before",
     "children_detail": "Children",
+    # CONFIRM_BEFORE_CLOSE: the client changed the details three times while
+    # confirming them (app/graph/confirm.py).
+    "confirmation_note": "Note for the team",
     "elderly_detail": "Elderly",
     "household": "Household size",
     "home_type": "Home",

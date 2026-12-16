@@ -10,6 +10,7 @@ from typing import Any
 from app.config import settings
 from app.graph import clarify
 from app.graph.closure import is_closing, is_pure_acknowledgement, needs_no_reply
+from app.graph import confirm as _confirm
 from app.graph.guards import (
     answering_our_question,
     asks_own_helper_rights,
@@ -871,6 +872,12 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     # Live, 16 Dec 2026: "ok" to "May I know your name?" was read as a sign-off
     # and left unanswered, so the conversation stopped. With our question still
     # pending it is asked again (ACK_REASK_ENABLED); every other silence stays.
+    # 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): "Is everything correct?" is pending,
+    # so a bare "yes", "ok" or a thumbs-up is the client confirming - it goes to
+    # the collector, which closes the request. Never silence, never the model.
+    confirming = _confirm_reply(state, message)
+    if confirming is not None:
+        return confirming
     reask = _ack_reask(state, message)
     if reask is not None:
         return reask
@@ -1686,6 +1693,19 @@ def _last_speaker_line(history_text: str) -> str:
         if line.startswith(_SPEAKER):
             return line
     return ""
+
+
+def _confirm_reply(state: ConversationState, message: str) -> dict[str, Any] | None:
+    """A bare yes while our details summary waits on the client: their
+    confirmation, routed to the collector on the service it belongs to."""
+    service = state.get("collected_service")
+    if not _confirm.pending(state, service) or not _confirm.confirms(message):
+        return None
+    logger.info("Conversation %s: %r confirms the %s details",
+                state.get("conversation_id"), message[:30], service)
+    return {"intent": state.get("intent") or service, "service_type": service,
+            "intent_confidence": 1.0,
+            "intent_reasoning": "the client confirmed the details we showed them"}
 
 
 def _ack_reask(state: ConversationState, message: str) -> dict[str, Any] | None:

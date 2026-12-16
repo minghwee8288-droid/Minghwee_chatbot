@@ -433,6 +433,10 @@ class ConversationState(TypedDict, total=False):
     # Hours since Claire last introduced herself on this thread, set by the
     # webhook each turn (INTRO_ONCE); None when she has not.
     claire_intro_hours: float | None
+    # 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): the summary shown before the closing,
+    # {"service", "status": pending|confirmed, "changes"}. Absent from
+    # _TURN_RESET; cleared on a switch. Never written with the switch off.
+    confirmation: dict[str, Any] | None
 
     # --- Output ---
     reply: str

@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from app.graph.complaint import complaint_closing
+from app.graph import candidate_close as _candidate_close
 from app.graph.nodes.action_clarifier import ACTION_TOPIC
 from app.graph.state import (
     AGENCY_INFO_INTENT,
@@ -314,6 +315,10 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
         captured.setdefault("client_message", (state.get("incoming_text") or "")[:2000])
     if action_summary:
         captured["request_summary"] = action_summary
+    # CONFIRM_BEFORE_CLOSE: the client changed the details three times while
+    # confirming them, so the team checks them (app/graph/confirm.py).
+    if collected.get("confirmation_note"):
+        captured["confirmation_note"] = collected["confirmation_note"]
 
     # The bot qualifies the enquiry; it never collects the application
     # paperwork. Rule 4/4a keep it from asking, and redact_nric() would strip an
@@ -389,6 +394,12 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
     # ticketing number" (2026-10-07). It can only be written here - the number
     # does not exist until the row does. If the insert failed the collector's
     # version, without a number, is what goes out.
+    # A job seeker's fixed closing (CANDIDATE_CLOSE_V2): her reference goes
+    # into the second message here, once; without a ticket it goes out
+    # without the reference sentence, as the collector wrote it.
+    if (_candidate_close.CANDIDATE_CLOSE_V2_ENABLED and (ticket or {}).get("ticket_number")
+            and state.get("reply") == _candidate_close.message_2(None)):
+        update["reply"] = _candidate_close.message_2(ticket.get("ticket_number"))
     if service_type == ticket_service.COMPLAINT and (ticket or {}).get("ticket_number"):
         name = str(collected.get("full_name") or "").strip()
         update["reply"] = complaint_closing(
