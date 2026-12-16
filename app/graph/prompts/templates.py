@@ -216,6 +216,22 @@ assert _TIMING_BUCKETED in EXTRACTION_SYSTEM, "templates.py: the Batch F item 1 
 if TIMING_IN_CLIENT_WORDS:
     EXTRACTION_SYSTEM = EXTRACTION_SYSTEM.replace(_TIMING_BUCKETED, _TIMING_AS_SAID)
 
+# 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): the details list a client confirms shows
+# their own words, not the office's bucket ("HDB 4 room", never "HDB 4-5 room";
+# "SGD 600-700", never "$600-700"). The extractor quotes, for each field it
+# returns, the exact words the client used; info_collector keeps a quote only
+# if it is really in the client's messages. Appended to EXTRACTION_SYSTEM only
+# for a flow that confirms, so with the switch off the prompt is unchanged.
+EXTRACTION_SAID_NOTE = """
+
+Also return a key "_said": an object mapping each field key you returned to the \
+client's own words for that answer, copied exactly from their message - the \
+shortest span that answers that field and nothing else (from "HDB 4 room 2 \
+bathrooms": home type "HDB 4 room", bedrooms and bathrooms "2 bathrooms"). Copy, \
+never rephrase or translate; leave a field out of "_said" if the client gave no \
+words for it."""
+
+
 EXTRACTION_USER ="""Fields to look for:
 {fields}
 

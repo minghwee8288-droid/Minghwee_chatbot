@@ -4048,7 +4048,7 @@ async def scenario_confirm() -> None:
     async def new_hire(world, name="Bella Tan"):
         await world.turn("I want to hire a helper")
         await world.turn(name, ext={"full_name": name})
-        return await world.turn("childcare for my 2 kids, all the rest below", ext=nh_all)
+        return await world.turn("childcare for my 2 kids, condo 3 bedrooms 2 bathrooms, all the rest below", ext=nh_all)
 
     # 1. One by one -> the list -> "yes" -> the closing and one ticket.
     w1 = ConfirmWorld(nh)
@@ -4090,14 +4090,16 @@ async def scenario_confirm() -> None:
                            ext={"children_detail": "3 kids", "pets": "yes, a dog"})
     upd = out[-1] if out else ""
     check("Confirm 3: a correction -> 'Updated.' and the whole list again with the question",
-          upd.startswith("Updated. Here's what I have now:") and "Children: 3 kids" in upd
+          upd.startswith("Updated. I've also changed Household to match. Here's what I have now:")
+          and "Children: 3 kids, 3 and 5" in upd and "Household: 4, 2 adults and 3 children" in upd
           and "Pets: Yes, a dog" in upd and upd.rstrip().endswith(Q) and not w3.tickets)
     check("Confirm 3: ...a detail the change opens (what kind of dog) is in the list, not asked alone",
           "Pet details: Not provided" in upd)
     r, out = await w3.turn("yes")
     tk3 = _details(w3.tickets[0]) if w3.tickets else {}
     check("Confirm 3: ...'yes' -> the closing and a ticket with the corrected values",
-          len(w3.tickets) == 1 and tk3.get("children_detail") == "3 kids"
+          len(w3.tickets) == 1 and tk3.get("children_detail") == "3 kids, 3 and 5"
+          and tk3.get("household") == "4, 2 adults and 3 children"
           and tk3.get("pets") == "yes, a dog")
 
     # 4. "no" -> what to change -> "budget 700" -> updated list -> "correct" -> closing.
@@ -4242,8 +4244,8 @@ async def scenario_confirm() -> None:
           and not any("rest days" in t and "salary" in t for _, t in items))
     r, out = await _finish(wc, cand, verdict=cv)
     clst = out[-1] if out else ""
-    check("Confirm 11: her answers -> the details list first (Experience: 13 years), no ticket",
-          clst.startswith("Thanks, Tulip. Here's what I have:") and "Experience: 13 years" in clst
+    check("Confirm 11: her answers -> the details list first (Years of experience: 13 years), no ticket",
+          clst.startswith("Thanks, Tulip. Here's what I have:") and "Years of experience: 13 years" in clst
           and not wc.tickets)
     r, out = await wc.turn("yes", verdict=cv)
     m2 = cc.message_2("`CB-2026-0601`")
@@ -4316,6 +4318,151 @@ SEND_BACK_FIRST_REPLY = (
     "May I know your name?")
 
 
+# Live, conversation 3766, 16 Dec 2026 (13:45-13:48), the client's messages word
+# for word. The extractor's values are the live ones (bucket, invented bedroom
+# count, the live household total); its quotes are what the real model gave.
+LIVE_3766_ANSWER = (
+    "2 kids aged 3 and 6, 4 adults and 2 kids, HDB 4 room 2 bathrooms, own room, no pets, "
+    "Filipino, 30-40 with experience, first-timer ok, no special needs, SGD 600-700, "
+    "weekly day off, within 1 month, Google")
+LIVE_3766_VALUES = {
+    "children_detail": "2 kids aged 3 and 6", "household": "6", "home_type": "HDB 4-5 room",
+    "home_size": "2 bedrooms, 2 bathrooms", "helper_room": "own room", "pets": "no pets",
+    "preferred_nationality": "Filipino", "helper_profile": "30-40 with experience",
+    "hire_source": "first-timer ok", "special_requirements": "no special needs",
+    "budget": "$600-700", "rest_day": "weekly day off", "start_timeline": "within 1 month",
+    "referral_source": "Google"}
+LIVE_3766_SAID = {
+    "children_detail": "2 kids aged 3 and 6", "household": "4 adults and 2 kids",
+    "home_type": "HDB 4 room", "home_size": "2 bathrooms", "helper_room": "own room",
+    "pets": "no pets", "preferred_nationality": "Filipino",
+    "helper_profile": "30-40 with experience", "hire_source": "first-timer ok",
+    "special_requirements": "no special needs", "budget": "SGD 600-700",
+    "rest_day": "weekly day off", "start_timeline": "within 1 month", "referral_source": "Google"}
+LIVE_3766_LIST = """Thanks, Kay. Here's what I have:
+1. Name: Kay Lim
+2. Help needed: Child care and house work
+3. Children: 2 kids aged 3 and 6
+4. Household: 4 adults and 2 kids
+5. Home: HDB 4 room
+6. Bedrooms and bathrooms: 2 bathrooms
+7. Her room: Own room
+8. Pets: No pets
+9. Nationality preferred: Filipino
+10. Age and experience: 30-40 with experience
+11. First-timer or experienced: First-timer ok
+12. Special requirements: No special needs
+13. Budget: SGD 600-700
+14. Rest days: Weekly day off
+15. Start date: Within 1 month
+16. How you heard about us: Google
+Is everything correct? Just reply "yes", or tell me what you'd like to change."""
+LIVE_3766_UPDATED = (LIVE_3766_LIST
+                     .replace("Thanks, Kay. Here's what I have:",
+                              "Updated. I've also changed Household to match. Here's what I have now:")
+                     .replace("3. Children: 2 kids aged 3 and 6", "3. Children: 3 kids aged 3 and 6")
+                     .replace("4. Household: 4 adults and 2 kids", "4. Household: 4 adults and 3 kids"))
+
+
+async def scenario_live_3766() -> None:
+    """The details list shows the client's own words, never an invented count,
+    and a count correction keeps the rest and moves the household with it."""
+    from app.graph import confirm as cf
+    from app.services import ticket as ticket_service
+    ico = importlib.import_module("app.graph.nodes.info_collector")
+
+    async def chat(quotes=True, extra=None):
+        w = ConfirmWorld("new_hiring")
+        await w.turn("I want to hire a helper")
+        await w.turn("Kay Lim", ext={"full_name": "Kay Lim"})
+        await w.turn("Child care and house work", ext={
+            "requirement": "childcare, housework",
+            **({"_said": {"requirement": "Child care and house work"}} if quotes else {})})
+        await w.turn("all at once")
+        r, out = await w.turn(LIVE_3766_ANSWER, ext={
+            **LIVE_3766_VALUES, **(extra or {}), **({"_said": dict(LIVE_3766_SAID)} if quotes else {})})
+        return w, r, out
+
+    w, r, out = await chat()
+    check("3766: the list after the answer is word for word as intended",
+          (out[-1] if out else "") == LIVE_3766_LIST)
+    check("3766: no bedroom count the client never gave, on the list or filed",
+          "bedroom" not in (out[-1] if out else "").split("Bedrooms and bathrooms:")[1].split("\n")[0].lower()
+          and (r.get("collected_info") or {}).get("home_size") == "2 bathrooms")
+    check("3766: the client's wording is kept (HDB 4 room, SGD 600-700); the bucket stays filed",
+          "Home: HDB 4 room\n" in out[-1] and "Budget: SGD 600-700" in out[-1]
+          and "4-5 room" not in out[-1]
+          and (r.get("collected_info") or {}).get("home_type") == "HDB 4-5 room")
+    r, out = await w.turn("actually 3 kids", ext={"children_detail": "3 kids",
+                                                   "_said": {"children_detail": "3 kids"}})
+    check("3766: after 'actually 3 kids' the list keeps the ages and updates the household",
+          (out[-1] if out else "") == LIVE_3766_UPDATED)
+    r, out = await w.turn("yes")
+    d = _details(w.tickets[0]) if w.tickets else {}
+    check("3766: 'yes' closes with one ticket carrying the corrected details",
+          len(w.tickets) == 1 and d.get("children_detail") == "3 kids aged 3 and 6"
+          and d.get("household") == "4 adults and 3 kids" and d.get("home_size") == "2 bathrooms"
+          and "Your reference number is `CB-2026-0601`" in (out[-1] if out else ""))
+
+    # The extractor kept the ages itself: still one household update, nothing lost.
+    w2, *_ = await chat()
+    r, out = await w2.turn("actually 3 kids", ext={"children_detail": "3 kids aged 3 and 6",
+                                                    "_said": {"children_detail": "3 kids"}})
+    check("3766: a correction the extractor merged keeps the ages on the list too",
+          (out[-1] if out else "") == LIVE_3766_UPDATED)
+
+    # Only a total in the household: asked once, then the list.
+    async def total_only():
+        w = ConfirmWorld("new_hiring")
+        await w.turn("I want to hire a helper")
+        await w.turn("Kay Lim", ext={"full_name": "Kay Lim"})
+        await w.turn("Child care and house work", ext={"requirement": "childcare, housework"})
+        await w.turn("all at once")
+        said = {k: v for k, v in LIVE_3766_SAID.items() if k != "household"}
+        await w.turn("2 kids aged 3 and 6, 6 people, HDB 4 room 2 bathrooms",
+                     ext={**LIVE_3766_VALUES, "household": "6 people",
+                          "_said": {**said, "household": "6 people"}})
+        return w
+    w4 = await total_only()
+    r, out = await w4.turn("actually 3 kids", ext={"children_detail": "3 kids"})
+    check("3766: a household given only as a total is asked about once",
+          (out[-1] if out else "") == "Is your household now 7 people?" and not w4.tickets)
+    r, out = await w4.turn("yes")
+    check("3766: ...a yes updates it and shows the list again, no closing yet",
+          "Household: 7 people" in (out[-1] if out else "") and "Children: 3 kids aged 3 and 6" in out[-1]
+          and out[-1].startswith("Updated. Here's what I have now:") and not w4.tickets)
+    w5 = await total_only()
+    await w5.turn("actually 3 kids", ext={"children_detail": "3 kids"})
+    r, out = await w5.turn("no")
+    check("3766: ...a no leaves it as it was",
+          "Household: 6 people" in (out[-1] if out else "") and out[-1].startswith("No problem. Here's what I have now:"))
+
+    # A quote that is not in the client's message is never shown.
+    w6, r, out = await chat(quotes=False)
+    check("3766: without the client's words the filed value shows (no invented bedrooms either)",
+          "Home: HDB 4-5 room" in out[-1] and "Bedrooms and bathrooms: 2 bathrooms" in out[-1])
+    check("3766: a quote not in this message is dropped",
+          ico.client_quotes({"home_type": "HDB four room"}, {"home_type": "HDB 4-5 room"},
+                            LIVE_3766_ANSWER) == {})
+
+    # Labels: distinct in every flow, and no bare word that could mean two things.
+    ok = True
+    for svc in cf.CONFIRM_SERVICES:
+        labels = [cf._label(svc, f.key) for f in ticket_service.fields_for(svc) if f.key not in cf.HIDDEN]
+        ok = ok and len(labels) == len(set(labels)) and not {"Reason", "Experience", "Current helper"} & set(labels)
+    check("3766: every confirmation label is distinct in its flow, none ambiguous", ok)
+    check("3766: the hire-source item is 'First-timer or experienced'",
+          cf.LABELS["hire_source"] == "First-timer or experienced")
+
+    # Switch off: the closing on the last answer, as before (no list at all).
+    with patch.object(cf, "CONFIRM_BEFORE_CLOSE_ENABLED", False), \
+            patch.object(ico, "ALL_AT_ONCE_FIX_ENABLED", False):
+        w7, r, out = await chat(quotes=False)
+        check("3766: switches off = the closing on the last answer, as before",
+              w7.tickets and "Here's what I have" not in out[-1]
+              and _details(w7.tickets[0]).get("home_size") == "2 bedrooms, 2 bathrooms")
+
+
 async def scenario_send_back_format() -> None:
     from app.graph import send_back as sb
     sv = {"intent": "replacement", "service_type": "replacement", "confidence": 0.9}
@@ -4380,7 +4527,7 @@ async def main() -> int:
                      scenario_complaint_warm, scenario_complaint_name,
                      scenario_complaint_webhook,
                      scenario_call_context, scenario_dec2026, scenario_confirm,
-                     scenario_send_back_format):
+                     scenario_send_back_format, scenario_live_3766):
         try:
             await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name

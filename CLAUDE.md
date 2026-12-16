@@ -809,6 +809,7 @@ because the lead is opened early and the ticket is created much later.
 | A send-back in progress is never switched by the model's word alone | `intent_classifier._after_the_model` + `send_back.changes_to_home_leave` (`SEND_BACK_INTENT_ENABLED`) | Live on eb10b39: the client's name "greta" came back `home_leave` (0.94; 0.97-0.99 replayed) and the collector cleared the send-back ("To arrange the home leave...", "which country is Jane from?"). The answer-to-our-question rule did not hold it because `last_bot_line` reads a message's FIRST line, and the multi-line re-ask's first line has no "?". While `service_type` or `collected_service` (the bot's own checkpoint, never the portal column, which drops `send_back`) is send_back, a model `home_leave`, `replacement` or `new_hiring` is held unless the client says she is coming back (home leave, holiday, "come back", not "won't come back") or asks for a new helper; that clear switch also gets past the answer rule. |
 | An answer to our question is read against the question wherever it sits in our last message | `guards.pending_question_text` in `answering_our_question` (`ANSWER_READS_WHOLE_MESSAGE_ENABLED`) | Only a message's first line carries "You:", so `last_bot_line` missed the question at the end of a multi-line reply: 19 of 102 question-asking replies in the replays, on eight services (every "Thanks, X. To arrange..." opening, Thomas's intake message, the send-back opening). On those turns any model slip switched the service. The first line is still read as before; the rest counts only when it asks something other than the standing "anything else?" offer, so a closing briefing is not a question to answer. Read by the classifier's answer rule, `route_after_rag`'s money diversion and the collector's question check. |
 | No closing message and no ticket until the client confirms what we collected | `app/graph/confirm.py` + `info_collector` (the step before the completion branch) + `intent_classifier._confirm_reply` (`CONFIRM_BEFORE_CLOSE_ENABLED`) | 16 Dec 2026. New hire, direct hire, replacement, both transfers, work permit and passport renewal, home leave, the helper's registration and send-back: the last answer gets "Thanks, <Name>. Here's what I have:", the numbered details (short labels, the client's own answers, `Not provided` for one asked and not answered, nothing filled from our records) and "Is everything correct?". A bare yes / ok / thumbs-up is the confirmation (never silence, never the model) and the closing goes out as before, with the ticket. A change is applied and the list shown again ("Updated."); a detail the change opens is shown as `Not provided`, not asked alone; "no" asks what to change; a question is answered and the confirmation asked again. The third round of changes closes with a `confirmation_note` on the ticket. Complaints, speak-to-staff, fee/salary enquiries and services with no fields close as before. Held in `state.confirmation`, cleared on a switch and by the stale-intake reset. |
+| The details list shows the client's own words, never an invented count, and a count correction moves everywhere it applies | `info_collector.client_quotes` / `stated_counts_only` + `state.said_info` + `confirm.own_words` / `reconcile` (`CONFIRM_BEFORE_CLOSE_ENABLED`; the bedroom guard `ALL_AT_ONCE_FIX_ENABLED`) | Live 3766, 16 Dec 2026: "HDB 4 room 2 bathrooms" was listed "HDB 4-5 room" and "2 bedrooms, 2 bathrooms"; "actually 3 kids" left Household "4 adults and 2 kids" and dropped the ages. The extraction (confirming flows only) also returns `_said`, each field's exact words; a quote is kept only if it is in THIS message and only while the field holds the value it came with, and the list shows it (the ticket keeps the filed value). A bedroom/bathroom count not beside that noun in the client's words is not filed. A correction that is only a count is spliced into the old answer; the same old count in another detail moves with it ("I've also changed Household to match"); a household given only as a total is asked once ("Is your household now 7 people?"). Labels distinct per flow ("First-timer or experienced", "Reason for the replacement"...). |
 | A helper's registration closes on two fixed messages | `app/graph/candidate_close.py` (`MESSAGE_1`, `message_2`) from `info_collector`, reference by `ticket_creator` (`CANDIDATE_CLOSE_V2_ENABLED`) | 16 Dec 2026 (live CB-2026-0334). After she confirms: what to send us (1-5, the video tips as `•`), then what happens next (1-6) with "Your reference number is <REF>..." once; without a ticket that sentence is left out. Approved text, `reply_is_fixed`, so no list guard renumbers it. English only; a helper mainly not writing English keeps the translated documents request and the model's closing. Her all-at-once list has one question per item (`ALL_AT_ONCE_FIX_ENABLED`). |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
@@ -2274,6 +2275,12 @@ Ordered by what will hurt first.
     the client can correct it on the summary. (e) The live-model harness (outside the repo)
     passed hostnames to its allowlist as bytes and so refused OpenRouter; fixed for this
     change's live check. Earlier live checks run with it may not have reached the model.
+    (f) 2026-12-16 data fixes: the client's words depend on the model quoting them; when it
+    gives none (or a quote not in the message) the filed value shows, bucket included. The
+    count guard covers bedrooms and bathrooms only; the count reconcile covers kids, adults and
+    elderly. "3 kids aged 3 and 6" keeps the two ages given and does not ask the third. Label
+    wording and the two new lines ("I've also changed ... to match", "Is your household now
+    ...?") are PENDING THOMAS APPROVAL.
 
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
@@ -2731,6 +2738,20 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-16** - **The details list: the client's own words, no invented count, corrections
+  that carry** (`CONFIRM_BEFORE_CLOSE_ENABLED`; bedroom guard `ALL_AT_ONCE_FIX_ENABLED`). Live
+  test of 5decfb9, conversation 3766 (read-only): "HDB 4 room 2 bathrooms" was listed "Home: HDB
+  4-5 room" and "Bedrooms and bathrooms: 2 bedrooms, 2 bathrooms"; "SGD 600-700" as "$600-700";
+  "actually 3 kids" gave Children "3 kids" (ages gone) with Household still "4 adults and 2 kids";
+  "Age and experience" beside "Experience: First-timer ok". Rules in section 5, open items 9.61(f),
+  wording in prompt.md. The real model filed the household as its own sum "6" with the quote "4
+  adults and 2 kids", so the reconcile reads the client's words too. Verified: `selfcheck_golive`
+  550 -> 564 (`scenario_live_3766`, the chat word for word, through the real graph); the Confirm 3
+  and 11 expectations follow the new behaviour; other suites unchanged. Both switches off = the
+  c4e798f replays (34) and smoke states (268) byte for byte. On: the extraction prompt differs
+  everywhere (the `_said` note), sent text only on the confirmation lists. Five faults red. Live
+  model (OpenRouter only) on the exact chat: the list, the correction and the closing as intended.
 
 - **2026-12-16** - **The send-back opening is laid out** (`SEND_BACK_INTENT_ENABLED`). The KB's
   process came as one run-on line beside the opening and the question. Now: opening, "Here's how it

@@ -7,6 +7,7 @@ feel like they are filling in a form.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import json
 import logging
@@ -71,6 +72,7 @@ from app.graph.prompts.templates import (
     ANSWER_THEN_ASK_INSTRUCTION,
     COLLECTOR_INSTRUCTION,
     EXTRACTION_SYSTEM,
+    EXTRACTION_SAID_NOTE,
     EXTRACTION_USER,
     ENQUIRY_OVERVIEW_NOTE,
     FEE_ANSWER_NOTE,
@@ -4382,8 +4384,11 @@ async def _extract(
         "\n".join(f"- {key}: {value}" for key, value in captured.items() if value) or "(nothing yet)"
     )
 
+    # The client's own words per field, for the details list they confirm.
+    want_said = (_confirm.CONFIRM_BEFORE_CLOSE_ENABLED
+                 and service_type in _confirm.CONFIRM_SERVICES)
     result = await complete_json(
-        EXTRACTION_SYSTEM,
+        EXTRACTION_SYSTEM + (EXTRACTION_SAID_NOTE if want_said else ""),
         EXTRACTION_USER.format(
             fields=field_lines,
             captured=captured_lines,
@@ -4393,6 +4398,7 @@ async def _extract(
         default={},
     )
 
+    said_raw = result.pop("_said", None) if isinstance(result, dict) else None
     allowed = {field.key for field in fields}
     cleaned: dict[str, Any] = {}
     # What the client has said for this request, for the reason and date checks
@@ -4700,8 +4706,95 @@ async def _extract(
                     key,
                 )
                 text = said
+        # 16 Dec 2026 (ALL_AT_ONCE_FIX): a bedroom or bathroom count the client
+        # never gave is not filed. Live (3766): "HDB 4 room 2 bathrooms" came
+        # back "2 bedrooms, 2 bathrooms".
+        if ALL_AT_ONCE_FIX_ENABLED and key == "home_size":
+            kept = stated_counts_only(text, request_words)
+            if kept != text:
+                logger.info("Conversation %s: '%s' for 'home_size' kept as '%s' - the client "
+                            "gave no such count", state.get("conversation_id"), text[:40], kept[:40])
+                if not kept:
+                    continue
+                text = kept
         cleaned[key] = redact_nric(text, context=f"captured:{key}")[:300]
+    if want_said:
+        # Only words in THIS message: a quote from an earlier one may describe
+        # a value the client has since changed.
+        quotes = client_quotes(said_raw, cleaned, state.get("incoming_text") or "")
+        if quotes:
+            cleaned[SAID_KEY] = quotes
     return cleaned
+
+
+# 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): the client's own words, field by field,
+# carried out of the extraction under this key and stored as said_info.
+SAID_KEY = "_said"
+_SAID_THIS_TURN: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "said_this_turn", default=None)
+
+
+def _norm_words(text: str) -> str:
+    return re.sub(r"[^\w$]+", " ", (text or "").lower()).strip()
+
+
+def client_quotes(raw: Any, cleaned: dict[str, Any], client_text: str) -> dict[str, dict[str, str]]:
+    """{key: {"value", "said"}} for each field filed this turn whose quote is
+    really in the client's own messages. A quote that is not there (rephrased,
+    translated, invented) is dropped, and the list then shows the value."""
+    if not isinstance(raw, dict):
+        return {}
+    haystack = f" {_norm_words(client_text)} "
+    out: dict[str, dict[str, str]] = {}
+    for key, quote in raw.items():
+        if key not in cleaned or not isinstance(quote, str):
+            continue
+        quote = re.sub(r"\s+", " ", quote).strip(" ,.;:")
+        norm = _norm_words(quote)
+        if not norm or len(quote) > 160 or f" {norm} " not in haystack:
+            continue
+        out[key] = {"value": str(cleaned[key]), "said": quote}
+    return out
+
+
+_COUNT = r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+_COUNT_NOUNS = {
+    "bedroom": r"bed(?:room)?s?|br|bdr|bedrm",
+    "bathroom": r"bath(?:room)?s?|toilets?|washrooms?|wc|baths",
+}
+
+
+_NUMBER_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten".split())}
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"\b(" + "|".join(_NUMBER_WORDS) + r")\b",
+                  lambda m: _NUMBER_WORDS[m.group(1)], text)
+
+
+def stated_counts_only(value: str, client_text: str) -> str:
+    """The value without any 'N bedrooms' / 'N bathrooms' part the client did
+    not state themselves (the number beside that noun, either order)."""
+    parts = [p.strip() for p in re.split(r",|;|\band\b|&|/", value) if p.strip()]
+    text = _digits((client_text or "").lower())
+    kept = []
+    for part in parts:
+        low = _digits(part.lower())
+        bad = False
+        for nouns in _COUNT_NOUNS.values():
+            m = re.search(rf"\b{_COUNT}\s*(?:{nouns})\b", low)
+            if not m:
+                continue
+            n = re.escape(m.group(1))
+            said = re.search(rf"\b{n}\s*-?\s*(?:{nouns})\b|\b(?:{nouns})\s*[:=-]?\s*{n}\b", text)
+            if not said:
+                bad = True
+        if not bad:
+            kept.append(part)
+    if len(kept) == len(parts):
+        return value
+    return ", ".join(kept)
 
 
 async def _open_lead_early(
@@ -5174,7 +5267,14 @@ def _undelivered_question(state: ConversationState, switched: bool) -> str | Non
 
 
 async def info_collector(state: ConversationState) -> dict[str, Any]:
-    result = await _info_collector(state)
+    said_token = _SAID_THIS_TURN.set({})
+    try:
+        result = await _info_collector(state)
+        said = _SAID_THIS_TURN.get() or {}
+    finally:
+        _SAID_THIS_TURN.reset(said_token)
+    if said:
+        result = {**result, "said_info": said}
     written = result.get("reply")
     named = helpers_named_in(state, result)
     if named:
@@ -5470,6 +5570,12 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             state.get("history_text") or "", state.get("collected_since")
         )
     extracted = await _extract_using_speculation(state, extraction_state, service_type, asked)
+    if SAID_KEY in extracted:
+        extracted = dict(extracted)
+        quotes = extracted.pop(SAID_KEY) or {}
+        bucket = _SAID_THIS_TURN.get()
+        if bucket is not None and isinstance(quotes, dict):
+            bucket.update(quotes)
 
     # Anything we already know goes in before the gap analysis, so it is never
     # asked for and still reaches the ticket.
@@ -7284,6 +7390,33 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
 
         changed = _confirm.changed_keys(service_type, previous, collected) if conf else []
         collected, carry = dict(collected), dict(carry)
+        said_bucket = _SAID_THIS_TURN.get()
+        said = {**(state.get("said_info") or {}), **(said_bucket or {})}
+
+        def _keep_said(updates: dict[str, Any]) -> None:
+            if updates:
+                said.update(updates)
+                if said_bucket is not None:
+                    said_bucket.update(updates)
+
+        ask = (conf or {}).get("ask") if isinstance((conf or {}).get("ask"), dict) else None
+        if conf is not None and ask and (_confirm.confirms(message) or _confirm.denies(message)):
+            # The one question a count correction raised ("Is your household now 7 people?").
+            # Anything the extractor read into the yes or no is not a change.
+            for key in changed:
+                collected[key] = previous.get(key)
+                carry.pop(key, None)
+            record = {k: v for k, v in conf.items() if k != "ask"}
+            if _confirm.confirms(message):
+                collected[ask["key"]] = carry[ask["key"]] = ask["value"]
+                reply = _confirm.summary_message(service_type, collected, asked,
+                                                 lead=_confirm.UPDATED, said=said)
+            else:
+                reply = _confirm.summary_message(service_type, collected, asked,
+                                                 lead=_confirm.LEFT_AS_IT_WAS, said=said)
+            return _confirm_turn(reply, record)
+        if conf is not None and ask:
+            conf = {k: v for k, v in conf.items() if k != "ask"}
         if conf is None:
             # The last answer is in: the list, once. A question asked with it is
             # answered first.
@@ -7291,7 +7424,7 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             if client_asked:
                 answer = await _write(state, system_prompt_state, _CONFIRM_ANSWER_INSTRUCTION,
                                       fallback="", max_sentences=2)
-            summary = _confirm.summary_message(service_type, collected, asked)
+            summary = _confirm.summary_message(service_type, collected, asked, said=said)
             logger.info("Conversation %s: %s complete - showing the details to confirm",
                         state.get("conversation_id"), service_type)
             return _confirm_turn(f"{answer.strip()}\n\n{summary}" if answer.strip() else summary,
@@ -7308,6 +7441,19 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
                         state.get("conversation_id"), service_type)
         elif changed:
             rounds += 1
+            # A count correction keeps the details the client did not change and
+            # moves the same count in any other detail that states it.
+            rec = _confirm.reconcile(service_type, previous, collected, changed, said,
+                                     before_said=state.get("said_info") or {})
+            for key, value in rec["values"].items():
+                collected[key] = carry[key] = value
+            _keep_said(rec["said"])
+            if rec["values"]:
+                logger.info("Conversation %s: count correction carried into %s",
+                            state.get("conversation_id"), ", ".join(rec["values"]))
+            if rec["ask"] and rounds <= _confirm.MAX_CHANGE_ROUNDS:
+                return _confirm_turn(_confirm.ASK_HOUSEHOLD.format(value=rec["ask"]["value"]),
+                                     {**conf, "changes": rounds, "ask": rec["ask"]})
             if rounds > _confirm.MAX_CHANGE_ROUNDS:
                 carry = {**carry, _confirm.NOTE_KEY: _confirm.LOOP_NOTE}
                 collected = {**collected, _confirm.NOTE_KEY: _confirm.LOOP_NOTE}
@@ -7319,8 +7465,10 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             else:
                 logger.info("Conversation %s: the client changed %s - showing the list again",
                             state.get("conversation_id"), ", ".join(changed))
+                lead = (_confirm.ALSO_UPDATED.format(label=" and ".join(rec["also"]))
+                        if rec["also"] else _confirm.UPDATED)
                 return _confirm_turn(
-                    _confirm.summary_message(service_type, collected, asked, lead=_confirm.UPDATED),
+                    _confirm.summary_message(service_type, collected, asked, lead=lead, said=said),
                     {**conf, "changes": rounds})
         elif client_asked:
             answer = await _write(state, system_prompt_state, _CONFIRM_ANSWER_INSTRUCTION,

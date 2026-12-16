@@ -3921,9 +3921,26 @@ Is everything correct? Just reply "yes", or tell me what you'd like to change.
 ```
 
 Labels are short ("Help needed", "Children", "Household", "Home", "Pets",
-"Nationality preferred", "Budget", "Start date", "Experience", "Salary expected"...).
-Values are the client's own answers, first letter capitalised; a question asked and
-not answered reads `Not provided`. Never shown: anything filled from our records (hired
+"Nationality preferred", "Budget", "Start date", "First-timer or experienced",
+"Years of experience", "Salary expected"...), distinct within each flow; where one word
+could mean two things the label says which ("Reason for the replacement", "Reason for the
+leave", "Helper's nationality", "Type of transfer", "What happens to your current helper").
+Values are the client's own words, first letter capitalised ("HDB 4 room", "SGD 600-700",
+never the office's bucket "HDB 4-5 room" or "$600-700", which stay on the ticket); a
+question asked and not answered reads `Not provided`. A bedroom or bathroom count the
+client never gave is never shown or filed ("HDB 4 room 2 bathrooms" -> "2 bathrooms").
+
+To get the client's words, the extraction prompt (for a flow that confirms only) ends:
+
+```
+Also return a key "_said": an object mapping each field key you returned to the
+client's own words for that answer, copied exactly from their message - the shortest
+span that answers that field and nothing else (from "HDB 4 room 2 bathrooms": home type
+"HDB 4 room", bedrooms and bathrooms "2 bathrooms"). Copy, never rephrase or translate;
+leave a field out of "_said" if the client gave no words for it.
+```
+
+A quote is used only if it is really in that message; otherwise the filed value shows. Never shown: anything filled from our records (hired
 before, where the helper came from, the WhatsApp number). No price, timing, documents
 or next steps.
 
@@ -3939,6 +3956,13 @@ The client's reply:
   ```
   A detail the change opens ("we have a dog" -> what kind) is in the list as
   `Not provided` rather than asked on its own.
+  A count correction keeps what the client did not change and moves the same count in
+  any other detail: "actually 3 kids" on "2 kids aged 3 and 6" / "4 adults and 2 kids" gives
+  "3 kids aged 3 and 6" / "4 adults and 3 kids", and the list opens
+  `Updated. I've also changed Household to match. Here's what I have now:`. Where the
+  household is only a total ("6 people"), the client is asked once:
+  `Is your household now 7 people?` — "yes" updates it (`Updated. Here's what I have now:`
+  + the list), "no" leaves it (`No problem. Here's what I have now:` + the list).
 - `no`, `wrong`: `No problem — what would you like to change?`
 - A question: answered by the model in one or two sentences, then the question line
   above on its own.

@@ -54,7 +54,7 @@ LABELS = {
     "pet_detail": "Pet details",
     "preferred_nationality": "Nationality preferred",
     "helper_profile": "Age and experience",
-    "hire_source": "Experience",
+    "hire_source": "First-timer or experienced",
     "special_requirements": "Special requirements",
     "budget": "Budget",
     "rest_day": "Rest days",
@@ -70,10 +70,10 @@ LABELS = {
     "helper_contact": "Helper's number",
     "helper_tenure": "Time with you",
     "reason": "Reason",
-    "current_helper_exit": "Current helper",
+    "current_helper_exit": "What happens to your current helper",
     "timeline": "Start date",
     "replacement_preferences": "Looking for",
-    "transfer_direction": "Looking for",
+    "transfer_direction": "Type of transfer",
     "permit_expiry": "Work Permit expiry",
     "nationality": "Nationality",
     "passport_expiry": "Passport expiry",
@@ -85,7 +85,7 @@ LABELS = {
     "availability": "Available from",
     "age": "Age",
     "work_scope": "Work you can do",
-    "experience": "Experience",
+    "experience": "Years of experience",
     "experience_field": "Work done before",
     "current_location": "Where you are now",
     "duties_willing": "Extra duties",
@@ -98,6 +98,11 @@ LABELS = {
 # The helper's own transfer and her own registration: the "helper" is the client.
 _SERVICE_LABELS = {
     "transfer": {"helper_name": "Name", "reason": "Reason for the transfer"},
+    # 16 Dec 2026: one word that could mean two things is never a label alone.
+    "transfer_employer": {"reason": "Reason for the transfer"},
+    "replacement": {"reason": "Reason for the replacement"},
+    "home_leave": {"leave_reason": "Reason for the leave", "nationality": "Helper's nationality"},
+    "passport_renewal": {"nationality": "Helper's nationality"},
 }
 # Filled from our records or the conversation, never typed by the client: not shown.
 HIDDEN = frozenset({"first_time_hire", "helper_from_us", "contact_number", "requested_by"})
@@ -172,10 +177,24 @@ def _tidy(key: str, value: Any) -> str:
     return text[:1].upper() + text[1:] if text else NOT_PROVIDED
 
 
-def shown_items(service: str, collected: dict[str, Any], asked: dict[str, Any]) -> list[tuple[str, str]]:
+def own_words(key: str, value: str, said: dict[str, Any] | None) -> str | None:
+    """The client's own words for this value, if we hold them for exactly this
+    value (a quote for a value since changed is never shown)."""
+    entry = (said or {}).get(key) if CONFIRM_BEFORE_CLOSE_ENABLED else None
+    if (isinstance(entry, dict) and str(entry.get("said") or "").strip()
+            and re.sub(r"\s+", " ", str(entry.get("value") or "")).strip()
+            == re.sub(r"\s+", " ", value).strip()):
+        return str(entry["said"]).strip()
+    return None
+
+
+def shown_items(service: str, collected: dict[str, Any], asked: dict[str, Any],
+                said: dict[str, Any] | None = None) -> list[tuple[str, str]]:
     """(label, value) for each detail the client gave or was asked for, in the
     order the flow asks them. Record-filled values and fields never reached are
-    left out; a field asked and not answered reads "Not provided"."""
+    left out; a field asked and not answered reads "Not provided". A value is
+    shown in the client's own words where we hold them ("HDB 4 room", not the
+    office's bucket "HDB 4-5 room"); the ticket keeps the filed value."""
     items: list[tuple[str, str]] = []
     for field in ticket_service.applicable_fields(service, collected):
         key = field.key
@@ -186,7 +205,9 @@ def shown_items(service: str, collected: dict[str, Any], asked: dict[str, Any]) 
             continue
         if value and _RECORD_VALUES.search(value):
             continue
-        items.append((_label(service, key), _tidy(key, value) if value else NOT_PROVIDED))
+        words = own_words(key, value, said) if value else None
+        items.append((_label(service, key),
+                      _tidy(key, words or value) if value else NOT_PROVIDED))
     return items
 
 
@@ -199,7 +220,7 @@ def _first_name(collected: dict[str, Any]) -> str:
 
 
 def summary_message(service: str, collected: dict[str, Any], asked: dict[str, Any],
-                    lead: str = "") -> str:
+                    lead: str = "", said: dict[str, Any] | None = None) -> str:
     """The confirmation list: 'Thanks, <Name>. Here's what I have:' (or
     'Updated.'), the numbered details, then the question."""
     name = _first_name(collected)
@@ -207,7 +228,7 @@ def summary_message(service: str, collected: dict[str, Any], asked: dict[str, An
     if lead:
         head = f"{lead} Here's what I have now:"
     lines = [f"{i}. {label}: {value}"
-             for i, (label, value) in enumerate(shown_items(service, collected, asked), 1)]
+             for i, (label, value) in enumerate(shown_items(service, collected, asked, said), 1)]
     return "\n".join([head, *lines, QUESTION])
 
 
@@ -222,4 +243,121 @@ def changed_keys(service: str, before: dict[str, Any], after: dict[str, Any]) ->
         new = re.sub(r"\s+", " ", str(after.get(key) or "")).strip().lower()
         if new and new != old:
             out.append(key)
+    return out
+
+
+# A correction that changes a count ("actually 3 kids") keeps what the client
+# did not change (the ages) and carries the new count into any other detail
+# that states the old one ("4 adults and 2 kids" -> "4 adults and 3 kids").
+# Where another detail gives only a total ("6 people"), the client is asked
+# once. Live, 3766, 16 Dec 2026: Children went to "3 kids" (ages dropped) and
+# Household stayed "4 adults and 2 kids".
+_COUNT = r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+_NUMBER_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten".split())}
+_FAMILIES = {
+    "kids": r"kids?|child(?:ren)?|boys?|girls?|sons?|daughters?|bab(?:y|ies)|toddlers?|infants?",
+    "adults": r"adults?|grown[- ]?ups?",
+    "elderly": r"elderly(?:\s+(?:parents?|persons?|people))?|seniors?|grandparents?|grandmas?|grandpas?",
+}
+_TOTAL = re.compile(rf"\b{_COUNT}\s*(people|persons?|members?|pax|of\s+us)\b|^\s*{_COUNT}\s*$", re.I)
+ASK_HOUSEHOLD = "Is your household now {value}?"
+ALSO_UPDATED = "Updated. I've also changed {label} to match."
+LEFT_AS_IT_WAS = "No problem."
+
+
+def _num(text: str) -> int | None:
+    text = (text or "").lower()
+    if text.isdigit():
+        return int(text)
+    return int(_NUMBER_WORDS[text]) if text in _NUMBER_WORDS else None
+
+
+def _count_in(text: str, family: str) -> re.Match | None:
+    return re.search(rf"\b{_COUNT}\s+(?:{_FAMILIES[family]})\b", text or "", re.I)
+
+
+def _bare_count(text: str) -> tuple[str, int] | None:
+    """("kids", 3) for a value that is only a count ("3 kids", "three children")."""
+    t = re.sub(r"^(?:actually|now|it'?s|its|we\s+have|i\s+have|there\s+are)\s+", "",
+               (text or "").strip(" .!"), flags=re.I)
+    for family, nouns in _FAMILIES.items():
+        m = re.fullmatch(rf"{_COUNT}\s+(?:{nouns})", t, re.I)
+        if m and _num(m.group(1)) is not None:
+            return family, _num(m.group(1))
+    return None
+
+
+def _replace_count(text: str, m: re.Match, new: int) -> str:
+    return text[:m.start(1)] + str(new) + text[m.end(1):]
+
+
+def reconcile(service: str, previous: dict[str, Any], collected: dict[str, Any],
+              changed: list[str], said: dict[str, Any] | None,
+              before_said: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What a count correction means for the rest of the list.
+    Returns {"values": {key: value}, "said": {key: {"value", "said"}},
+    "also": [label], "ask": {"key", "value"} | None}. `before_said` holds the
+    client's words as they stood before this turn; `said` includes this turn's."""
+    before_said = said if before_said is None else before_said
+    out: dict[str, Any] = {"values": {}, "said": {}, "also": [], "ask": None}
+    shown = [f.key for f in ticket_service.applicable_fields(service, collected) if f.key not in HIDDEN]
+    for key in changed:
+        old, new = str(previous.get(key) or ""), str(collected.get(key) or "")
+        old_quote = own_words(key, old, before_said) or old
+        new_quote = own_words(key, new, said) or new
+        bare = _bare_count(new) or _bare_count(new_quote)
+        family = old_n = new_n = None
+        if bare:
+            family, new_n = bare
+            m = _count_in(old_quote, family) or _count_in(old, family)
+            if m is None:
+                continue
+            old_n = _num(m.group(1))
+            if old_n is None or old_n == new_n:
+                continue
+            # Keep what the client did not change: "2 kids aged 3 and 6" -> "3 kids aged 3 and 6".
+            mv = _count_in(old, family)
+            mq = _count_in(old_quote, family)
+            words = _replace_count(old_quote, mq, new_n) if mq else new
+            if _count_in(new, family) and not _bare_count(new):
+                value = new                              # the extractor kept the rest itself
+            else:
+                value = _replace_count(old, mv, new_n) if mv else words
+            out["values"][key] = value
+            out["said"][key] = {"value": value, "said": words}
+        else:
+            for fam in _FAMILIES:
+                mo = _count_in(old_quote, fam) or _count_in(old, fam)
+                mn = _count_in(new_quote, fam) or _count_in(new, fam)
+                if mo and mn and _num(mo.group(1)) != _num(mn.group(1)):
+                    family, old_n, new_n = fam, _num(mo.group(1)), _num(mn.group(1))
+                    break
+            if family is None or old_n is None or new_n is None:
+                continue
+        # The same count stated in another detail moves with it.
+        for other in shown:
+            if other == key or other in changed or other in out["values"]:
+                continue
+            value = str(collected.get(other) or "")
+            quote = own_words(other, value, said) or ""
+            mq, mv = _count_in(quote, family), _count_in(value, family)
+            if (mq and _num(mq.group(1)) == old_n) or (mv and _num(mv.group(1)) == old_n):
+                words = _replace_count(quote, mq, new_n) if mq and _num(mq.group(1)) == old_n else ""
+                if mv and _num(mv.group(1)) == old_n:
+                    updated = _replace_count(value, mv, new_n)
+                else:
+                    # The filed value is only a total ("6"): the client's own
+                    # breakdown, with the new count, says it better.
+                    updated = words or value
+                out["values"][other] = updated
+                out["said"][other] = {"value": updated, "said": words or updated}
+                out["also"].append(_label(service, other))
+            elif other == "household" and family in ("kids", "elderly") and not mq and not mv \
+                    and out["ask"] is None:
+                total = _TOTAL.search(quote) or _TOTAL.search(value)
+                n = _num(total.group(1) or total.group(3) or "") if total else None
+                if n is not None:
+                    word = total.group(2) or "people"
+                    out["ask"] = {"key": other, "value": f"{n + new_n - old_n} {word}"}
     return out

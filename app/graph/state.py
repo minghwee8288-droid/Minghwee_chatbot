@@ -353,6 +353,11 @@ class ConversationState(TypedDict, total=False):
 
     # --- Information collection ---
     collected_info: Annotated[dict[str, Any], _merge_dict]
+    # The client's own words per field ({key: {"value", "said"}}), shown in the
+    # details list they confirm (CONFIRM_BEFORE_CLOSE). A quote is used only
+    # while the field still holds the value it was given with, so a stale one
+    # never shows. Accumulates; deliberately absent from _TURN_RESET.
+    said_info: Annotated[dict[str, Any], _merge_dict]
     # Which service collected_info belongs to, so a switch can clear it.
     collected_service: str | None
     # The client's first line on the turn that switched collected_service, so
