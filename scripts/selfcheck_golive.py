@@ -4862,7 +4862,8 @@ async def scenario_complaint_followups() -> None:
     def ref_of(w):
         return f"`{w.ticket()['ticket_number']}`"
 
-    for name in ("SUICIDE_NO_WHAT_HAPPENED", "REFERENCE_LAST_ALL_PATHS", "ONE_CASE_WHILE_OPEN"):
+    for name in ("SUICIDE_NO_WHAT_HAPPENED", "REFERENCE_LAST_ALL_PATHS", "ONE_CASE_WHILE_OPEN",
+                 "P1_REFERENCE_ONCE"):
         check(f"follow-ups: {name} defaults to true", getattr(_ct, name) is True)
     from app.config import Settings
     check("follow-ups: NOT_SAFE_CLOSING_V2_ENABLED and SAFETY_LABEL_REPLACES default to true",
@@ -4895,7 +4896,9 @@ async def scenario_complaint_followups() -> None:
           and p1.replace(CLOSE2, 'Can you reply "safe" or "not safe"?')
           == _ct_t.P1_EMERGENCY.format(recruiter_clause=_ct_t._recruiter_clause(),
                                        ref_sentence=f" Your reference is {ref_of(w)}."))
-    short = f"Thank you, I've added this to your case {ref_of(w)}. Please call 999 if you are in danger."
+    # Decision of 18 Dec 2026 (P1_REFERENCE_ONCE): after the P1 message the number is not
+    # repeated, so the short line names "your case" without it.
+    short = "Thank you, I've added this to your case. Please call 999 if you are in danger."
     check("follow-ups 2: 'no', then 'not safe' -> only the short 'added to your case ... call 999' "
           "line, each time, never the full template; the ticket urgent",
           out[1][1] == short and out[2][1] == short and out[1][0].get("reply_must_send")
@@ -4930,11 +4933,37 @@ async def scenario_complaint_followups() -> None:
     check("follow-ups 3: she skips her name -> the reference on that reply",
           f"Your reference is {ref_of(w2)}." in out2[6][1])
     # P1
-    w, out = await walk([beat, ("safe", N), ("she hit me with a stick in the kitchen", N), ("Siti", N)])
-    check("follow-ups 3: P1 -> the P1 message (its own reference) -> safe -> what happened -> name -> "
-          "the reference last",
+    p1_walk = [beat, ("safe", N), ("she hit me with a stick in the kitchen", N), ("Siti", N)]
+    w, out = await walk(p1_walk)
+    ref = ref_of(w)
+    check("follow-ups 3 (decision 18 Dec): P1 -> the P1 message with its reference -> safe -> what "
+          "happened -> name -> only 'Thank you, Siti. I've added your name to your case.'",
           _ct_t.WHAT_HAPPENED in out[1][1] and ASK in out[2][1]
-          and out[3][1].endswith(f"Your reference is {ref_of(w)}. If you are in danger at any time, call 999."))
+          and out[3][1] == "Thank you, Siti. I've added your name to your case."
+          and not out[3][0].get("extra_replies"))
+    check("follow-ups 3 (decision 18 Dec): P1 -> the reference appears exactly once in the whole chat, "
+          "in the P1 message",
+          sum(t.count(ref) for r, x in out for t in every(r, x)) == 1 and ref in out[0][1])
+    w, out = await walk([beat, ("no", N), ("not safe", N), ("safe", N),
+                         ("she hit me with a stick in the kitchen", N), ("Siti", N)])
+    ref = ref_of(w)
+    check("follow-ups 3 (decision 18 Dec): P1 -> 'no' -> 'not safe' -> safe -> what happened -> name -> "
+          "the reference exactly once in the whole chat, in the P1 message; her name gets the thanks only",
+          sum(t.count(ref) for r, x in out for t in every(r, x)) == 1 and ref in out[0][1]
+          and out[5][1] == "Thank you, Siti. I've added your name to your case.")
+    w, out = await walk([("not enough food, only rice", _h("P3", "food")), ("no", _h("P1", "food")),
+                         ("safe", N), ("only rice every day", N), ("Siti", N)])
+    ref = ref_of(w)
+    p1_at = [i for i, (r, x) in enumerate(out) if any(ref in t for t in every(r, x))]
+    check("follow-ups 3 (decision 18 Dec): a case that went to P1 later -> the reference once in the "
+          "whole chat, and her name gets the thanks only",
+          len(p1_at) == 1 and sum(t.count(ref) for r, x in out for t in every(r, x)) == 1
+          and out[-1][1].startswith("Thank you, Siti. I've added your name to your case.")
+          and ref not in out[-1][1])
+    with patch.object(_ct, "P1_REFERENCE_ONCE", False):
+        w, out = await walk(p1_walk)
+    check("follow-ups 3: P1_REFERENCE_ONCE off -> the reference message last, as in d1a8458",
+          out[3][1].endswith(f"Your reference is {ref_of(w)}. If you are in danger at any time, call 999."))
     # P3
     w, out = await walk([("My employer scolded me", _h("P3", "verbal")), ("safe", N),
                          ("she shouted at me", N), ("Siti", N)])
@@ -5003,6 +5032,7 @@ def _followups_off():
     with patch.object(_ct, "SUICIDE_NO_WHAT_HAPPENED", False), \
             patch.object(_ct, "REFERENCE_LAST_ALL_PATHS", False), \
             patch.object(_ct, "ONE_CASE_WHILE_OPEN", False), \
+            patch.object(_ct, "P1_REFERENCE_ONCE", False), \
             patch.object(_ct_cc, "SAFETY_LABEL_REPLACES", False), \
             patch.object(settings, "not_safe_closing_v2_enabled", False):
         yield

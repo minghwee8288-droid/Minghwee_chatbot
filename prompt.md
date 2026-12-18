@@ -4127,8 +4127,8 @@ Thank you, I've added this to your case `CB-2026-0349`. Please call 999 if you a
 ```
 
 **The reference message, last on every path** (`REFERENCE_LAST_ALL_PATHS`). The P2 template
-and the P4 ticket go without their reference when her name is asked next. After P1 or P2,
-which already said a ticket was issued, her name gets (PENDING THOMAS APPROVAL):
+and the P4 ticket go without their reference when her name is asked next. After P2, which
+already said a ticket was issued, her name gets (PENDING THOMAS APPROVAL):
 
 ```
 Thank you, Gogo. I've added your name to your case.
@@ -4140,6 +4140,12 @@ On P4, the name question goes alone, and the ticket paragraph ("We have issued a
 next available Family Care Consultant will reach out to you during the next working day. Your
 reference is …") follows her name. On P3 it is as before. If she skips her name, the
 reference goes on her next message.
+
+**On a P1 case, the reference only in the P1 message** (`P1_REFERENCE_ONCE`, decided 18 Dec
+2026). The P1/not-safe path sends no reference message: her name gets only "Thank you, Siti.
+I've added your name to your case." Later replies name "your case" without the number, so the
+short line after "no" / "not safe" reads "Thank you, I've added this to your case. Please call
+999 if you are in danger."
 
 **The suicide path** (`SUICIDE_NO_WHAT_HAPPENED`): as before c1750d3. "I'm ok" gets the safe line
 with its reference and the name question, and no "what happened".

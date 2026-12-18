@@ -299,7 +299,12 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
     # The P1 message keeps its reference (its closing names it), and the reference
     # message still goes last, after her name.
     hold_reference = triage.REFERENCE_LAST_ALL_PATHS and kind in {"P2_GENERAL", "P4_TICKET"} and ask_name
-    if hold_reference or (triage.REFERENCE_LAST_ALL_PATHS and kind == "P1"):
+    if triage.P1_REFERENCE_ONCE and kind == "P1":
+        # Decision of 18 Dec 2026: the P1 message carries the reference, and nothing
+        # after it does (triage.P1_REFERENCE_ONCE).
+        case["ref_in_safety"] = True
+        case["ref_due"] = False
+    elif hold_reference or (triage.REFERENCE_LAST_ALL_PATHS and kind == "P1"):
         case["ref_due"] = True
         case["ref_short"] = kind != "P4_TICKET"
     if kind == "WH_DONE":
@@ -321,29 +326,31 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
             ticket_id=ticket_id,
         )
 
+    # Decision of 18 Dec 2026: after a P1 message, no reply carries the number again.
+    later_ref = None if (triage.reference_shown_in_safety(case) and kind != "P1") else number
     if kind == "SAFETY_KB":
         # Her question while "safe" / "not safe" is open: the records, then the safety
         # question again. No answer in the records: the follow-up as before.
         answer = await _kb_answer(state)
         text = (f"{answer}\n\n{templates.SAFETY_REASK}" if answer
-                else _text_for("FOLLOW_OTHER", case, number))
+                else _text_for("FOLLOW_OTHER", case, later_ref))
     elif kind == "P3_KB":
         # A rights question on an open P3 case: answered from the records.
         answer = await _kb_answer(state)
-        text = templates.p4(answer) if answer else _text_for("P3_ADDED", case, number)
+        text = templates.p4(answer) if answer else _text_for("P3_ADDED", case, later_ref)
     elif hold_reference and kind == "P4_TICKET":
         # Its ticket paragraph is the reference message, after her name.
         text = templates.NAME_QUESTION
     else:
-        text = _text_for(kind, case, None if hold_reference else number)
+        text = _text_for(kind, case, None if hold_reference else later_ref)
     for transient in ("ask_name_now", "ref_closing"):
         case.pop(transient, None)
     reply = await _in_her_language(text, case.get("language"))
 
     extra: list[str] = []
-    if kind == "P1_SUICIDE" and number:
+    if kind == "P1_SUICIDE" and later_ref:
         extra.append(await _in_her_language(
-            templates.REFERENCE_ONLY.format(ref=number), case.get("language")
+            templates.REFERENCE_ONLY.format(ref=later_ref), case.get("language")
         ))
     if ask_name and kind != "WH_DONE" and not (hold_reference and kind == "P4_TICKET"):
         # Its own message, after the safe line or the template, which stay as they are.

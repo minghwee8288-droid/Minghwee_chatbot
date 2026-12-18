@@ -816,7 +816,7 @@ because the lead is opened early and the ticket is created much later.
 | After "safe": what happened, then her name, then the reference message | `complaint_triage._after_safe` / `what_happened_due` / `_finish_kind` + `triage.wh_step` / `ref_due` (`REFERENCE_LAST`, `ASK_WHAT_HAPPENED`) | A P3 "safe" sent the ask and the ticket paragraph together, with the name question as a separate message, so two questions were open at once. A P2 case that went to P1 never asked what happened. Now every path asks what happened once (unless she already said in full), then her name, then the ticket paragraph with the reference. The ticket is still created on her first message. A skipped name, or any other next message, gets the reference message. P4 is unchanged. |
 | A question while "safe / not safe" is open is answered | `complaint_triage.asks_a_question` -> `SAFETY_KB` in `nodes/complaint_triage` (`ANSWER_WHILE_SAFETY_PENDING`) | 18 Dec, 3766: "Can my employer keep my passport?" got only "added to your case". Now a question the records answer gets the P4 short answer, then "Are you safe right now? Please reply \"safe\" or \"not safe\"". The same case, no new ticket, and safety is still awaited. With no answer in the records, she gets today's reply. |
 | The P1 message asks only for "safe", and a "not safe" after it gets the short line | `complaint_templates.p1_emergency` + `complaint_triage` `NOT_SAFE_SHORT` (`NOT_SAFE_CLOSING_V2_ENABLED`, a setting) | The closing is now "When you are safe, please reply "safe" so we can continue helping you. Your reference is CB-…." and the rest of the template is word for word. "safe" continues the flow as before. "not safe" or a bare "no" after it is added to the case and gets the short "added to your case … call 999" line each time (the case marked urgent), never the full template again. |
-| The reference message goes last on every path except suicide | `nodes/complaint_triage` `hold_reference` + `ref_short` (`REFERENCE_LAST_ALL_PATHS`), `SUICIDE_NO_WHAT_HAPPENED` | Live (CB-2026-0349, P2 physical): "This sounds serious … Your reference is" went before the name question. The P2 template and the P4 ticket now go without their reference when her name is asked next. Her name (or her next message, if she skips it) gets the reference: "Your reference is …" after P1/P2, which already said a ticket was issued, or the full ticket paragraph on P3/P4. The P1 message keeps its own reference (its closing names it). The suicide path is as before c1750d3: no "what happened", and its reference as before. The ticket is still raised on her first message. |
+| The reference message goes last on every path except suicide | `nodes/complaint_triage` `hold_reference` + `ref_short` (`REFERENCE_LAST_ALL_PATHS`), `SUICIDE_NO_WHAT_HAPPENED` | Live (CB-2026-0349, P2 physical): "This sounds serious … Your reference is" went before the name question. The P2 template and the P4 ticket now go without their reference when her name is asked next. Her name (or her next message, if she skips it) gets the reference: "Your reference is …" after P1/P2, which already said a ticket was issued, or the full ticket paragraph on P3/P4. The P1 message keeps its own reference (its closing names it), and on a case whose P1 message went out nothing after it carries the number: her name gets only the thank-you line, later replies say "your case" (`P1_REFERENCE_ONCE`, decided 18 Dec 2026). The suicide path is as before c1750d3: no "what happened", and its reference as before. The ticket is still raised on her first message. |
 | One complaint case per chat while it is open | `complaint_triage._case_still_open` -> `complaint_case.open_ticket` / `ticket_if_open` (`ONE_CASE_WHILE_OPEN`) | Cases are matched by the open `helper_complaint` ticket on this conversation, read fresh each turn into `blocked_topics`. That read "fails open" (an error returns nothing), so a new complaint could open a second ticket. Before a new case is opened, the open ticket is now read again, and the ticket on the checkpoint's case is re-checked. If either is open, the complaint joins it: re-graded if more serious, level history kept. A resolved or deleted ticket is never joined. |
 | A complaint re-graded to a safety type is stored as dispute_assault only | `complaint_case.write_through` (`SAFETY_LABEL_REPLACES`) | CB-2026-0349 (P3 verbal -> P2 physical) showed "Salary Dispute" and "Safety Report" together. dispute_salary is now replaced, not added beside. A complaint that stays non-safety keeps dispute_salary. |
 
@@ -1260,6 +1260,8 @@ Easy to get wrong:
   `complaint_triage.SUICIDE_NO_WHAT_HAPPENED`, `complaint_triage.REFERENCE_LAST_ALL_PATHS`,
   `complaint_triage.ONE_CASE_WHILE_OPEN` and `complaint_case.SAFETY_LABEL_REPLACES`.
   Verified: all five off = the c1750d3 complaint replays (timestamps masked).
+  The P1 decision of 18 Dec, default True, False = the d1a8458 behaviour:
+  `complaint_triage.P1_REFERENCE_ONCE` (the reference only in the P1 message).
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2330,8 +2332,9 @@ Ordered by what will hurt first.
     afternoon, so a Clear chat ran between the two tests. A deleted ticket is never joined, by
     design. The "fails open" gap is closed anyway. (c) "Same employer" is read as "same
     chat": a helper has one chat with us, and no complaint records her employer. (d) The P1
-    message keeps its reference (item 2's wording names it), so on the P1 path she sees it
-    twice: in the P1 message and in the reference message at the end. (e) The service_type
+    message keeps its reference (item 2's wording names it). Decided 18 Dec: on the P1 path
+    that is the only time she sees it (`P1_REFERENCE_ONCE`); later replies say "your case"
+    without the number. (e) The service_type
     options for a non-safety complaint are in the 2026-12-18 follow-ups report (dispute_salary
     kept, no change to the portal or the constraint). (f) The P2 path does not ask "what
     happened" when triage ran out of questions (four asked, Q6 not reached), as before.
@@ -2792,6 +2795,15 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-18** - **P1 path: the reference once, in the P1 message** (`P1_REFERENCE_ONCE`).
+  Decision on the conflict in section 9.63(d): no reference message after a P1 message; her
+  name gets only "Thank you, <Name>. I've added your name to your case."; later replies on the
+  case name "your case" without the number (the short "added to your case" line included).
+  P2/P3/P4 unchanged. Verified: `selfcheck_golive` 638 -> 643 checks (P1 walk, P1 with
+  "no"/"not safe", a case re-graded to P1, the switch off); the reference appears exactly once
+  in each P1 chat. Other suites unchanged (smoke_nodes 805, selfcheck_flows 963). One fault
+  (the flag never set): five checks red. No production reads or writes.
 
 - **2026-12-18** - **Complaint follow-ups on c1750d3: the suicide path, the P1 closing, the
   reference last on every path, one case while open, one safety label.** Rules in §5, switches

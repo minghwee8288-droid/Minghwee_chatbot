@@ -379,6 +379,15 @@ REFERENCE_LAST_ALL_PATHS = True
 #    is empty when that read fails ("fails open"): before a NEW case is opened, the
 #    open complaint ticket is read again, and the checkpoint's case is checked.
 ONE_CASE_WHILE_OPEN = True
+# Decision of 18 Dec 2026 on the P1 conflict (False = the d1a8458 behaviour): on a case
+# whose P1 message went out, the reference stays in that message only. No reference
+# message follows, her name gets only the thank-you line, and later replies name "your
+# case" without the number. P2/P3/P4 keep the reference last.
+P1_REFERENCE_ONCE = True
+
+
+def reference_shown_in_safety(case: dict[str, Any] | None) -> bool:
+    return bool(P1_REFERENCE_ONCE and case and case.get("ref_in_safety"))
 
 # The templates that tell her what to do to be safe.
 SAFETY_KINDS = {
@@ -516,7 +525,7 @@ def what_happened_due(case: dict[str, Any]) -> bool:
 def _ask_what_happened(case: dict[str, Any], kind: str) -> str:
     case["wh_step"] = "asked"
     case["awaiting"] = "what_happened"
-    if REFERENCE_LAST:
+    if REFERENCE_LAST and not reference_shown_in_safety(case):
         case["ref_due"] = True
     return kind
 
@@ -529,7 +538,8 @@ def _after_safe(case: dict[str, Any]) -> str:
         return _ask_what_happened(case, "SAFE_ASK_WH")
     if (REFERENCE_LAST and ask_name_enabled() and not case.get("full_name")
             and not case.get("name_step") and case.get("safe_to_chat") != "no"):
-        case["ref_due"] = True
+        if not reference_shown_in_safety(case):
+            case["ref_due"] = True
         return "SAFE_NAME"
     return "FOLLOW_SAFE"
 

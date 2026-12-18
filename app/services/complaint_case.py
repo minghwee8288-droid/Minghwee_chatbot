@@ -41,7 +41,7 @@ _TRIAGE_KEYS = (
 # 18 Dec 2026 (complaint_triage): when each safety template last went out, whether the
 # short "added to your case" line has, whether what happened was asked, and whether the
 # reference message is still to come.
-_LATER_TRIAGE_KEYS = ("safety_sent", "safety_added", "wh_step", "ref_due", "ref_short")
+_LATER_TRIAGE_KEYS = ("safety_sent", "safety_added", "wh_step", "ref_due", "ref_short", "ref_in_safety")
 TABLE = "cb_complaint_cases"
 # 18 Dec 2026 follow-up: a complaint re-graded to a safety type (physical, sexual...)
 # is stored as dispute_assault in place of dispute_salary, not beside it (CB-2026-0349
