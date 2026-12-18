@@ -345,6 +345,45 @@ SHORT_FOLLOW_UPS = True
 # "no rest day for 2 weeks" is not asked which rest days were missed.
 REFLECT_REST_DAYS = True
 
+# 18 Dec 2026 live tests, each False for the behaviour before it.
+# 1. "no" and "she hit me" seconds apart ran as two turns, and both sent the P1
+#    template with the same reference (CB-2026-0343, CB-2026-0347): a P1 reply is
+#    must-send, so the webhook's repeat guard let the second through. The same safety
+#    template now goes once per case in SAFETY_WINDOW_SECONDS; a later message in the
+#    window is added to the case and gets the short SAFETY_ADDED line once if it says
+#    something new, otherwise nothing.
+SAFETY_TEMPLATE_ONCE = True
+SAFETY_WINDOW_SECONDS = 600
+# 3. After "safe", the ticket paragraph and the name question went out together, so two
+#    questions were open at once. Now: what happened -> her answer -> name -> the
+#    reference message. The ticket is still raised at once; only its message moves.
+REFERENCE_LAST = True
+# 4. A P2 that went to P1 ("not enough food" -> "no" -> "safe") asked her name and never
+#    what happened. Once she is safe, every path asks it once, unless she already said.
+ASK_WHAT_HAPPENED = True
+# 5. A question while "safe" / "not safe" is still open got only "added to your case".
+#    A question the records answer is answered, then the safety question is asked again.
+ANSWER_WHILE_SAFETY_PENDING = True
+
+# The templates that tell her what to do to be safe.
+SAFETY_KINDS = {
+    "P1", "P1_SUICIDE", "P2_GENERAL", "P2_SLEEP", "NOT_SAFE", "FOLLOW_NOT_SAFE",
+    "FOLLOW_SUICIDE_NOW",
+}
+# Replies that carry the reference (once the ticket has a number).
+_CARRIES_REFERENCE = {
+    "P1", "P2_SLEEP", "P2_GENERAL", "P3", "FOLLOW_SAFE", "FOLLOW_NOT_SAFE", "FOLLOW_OTHER",
+    "FOLLOW_BEST_TIME", "FOLLOW_SUICIDE_NOW", "P3_ADDED", "REF_CLOSE", "SAFETY_ADDED",
+}
+# With the reference still to come, these become the reference message. Anything else
+# (a safety template, a question, an answer) goes as it is.
+_BECOMES_REFERENCE = {"FOLLOW_OTHER", "FOLLOW_SHORT", "SILENT", None, "P3_ADDED"}
+_ONLY_A_REPLY = re.compile(
+    r"^\W*(?:(?:yes|yeah|yep|ya|iya|oo|opo|no|nope|nah|not|tidak|hindi|ok|okay|safe|unsafe|"
+    r"help|please|pls|thanks?|thank\s+you)(?:\W+|$))+$",
+    re.IGNORECASE,
+)
+
 _RIGHTS_TOPIC = re.compile(
     r"\b(?:rest\s*days?|off\s*days?|days?\s+off|salary|paid|pay|phone|passport|contract|"
     r"overtime|food|meals?|room|bonus|deduct\w*|rights?)\b",
@@ -408,6 +447,88 @@ def rest_day_span(case: dict[str, Any]) -> str | None:
         return None
     found = _REST_SPAN.search(case.get("facts_in_her_words") or "")
     return found.group(0) if found else None
+
+
+def adds_facts(message: str) -> bool:
+    """Whether a message says something new, rather than only yes, no, ok or help."""
+    text = (message or "").strip()
+    if not text or is_bare_ack(text) or _ONLY_A_REPLY.match(text):
+        return False
+    return len(text.split()) >= 2 or bool(keyword_floor(text)[0])
+
+
+def _within_window(stamp: str | None) -> bool:
+    if not stamp:
+        return False
+    try:
+        sent = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    return (datetime.now(timezone.utc) - sent).total_seconds() <= SAFETY_WINDOW_SECONDS
+
+
+def safety_once(case: dict[str, Any], kind: str | None, message: str) -> str | None:
+    """A safety template already sent on this case in the window is not sent again.
+
+    Its first repeat that says something new gets SAFETY_ADDED, once per sending of
+    the template; anything else gets nothing. The message is on the ticket either way.
+    """
+    if not SAFETY_TEMPLATE_ONCE or kind not in SAFETY_KINDS:
+        return kind
+    sent = dict(case.get("safety_sent") or {})
+    last = sent.get(kind)
+    if _within_window(last):
+        if adds_facts(message) and case.get("safety_added") != last:
+            case["safety_added"] = last
+            return "SAFETY_ADDED"
+        return "SILENT"
+    sent[kind] = _now()
+    case["safety_sent"] = sent
+    return kind
+
+
+def what_happened_due(case: dict[str, Any]) -> bool:
+    """She is safe and has not yet been asked what happened, nor told us in full."""
+    return bool(
+        ASK_WHAT_HAPPENED
+        and not case.get("wh_step")
+        and "Q6" not in (case.get("asked") or [])
+        and not case.get("facts_complete")
+    )
+
+
+def _ask_what_happened(case: dict[str, Any], kind: str) -> str:
+    case["wh_step"] = "asked"
+    case["awaiting"] = "what_happened"
+    if REFERENCE_LAST:
+        case["ref_due"] = True
+    return kind
+
+
+def _after_safe(case: dict[str, Any]) -> str:
+    """What follows her saying she is safe."""
+    if what_happened_due(case):
+        return _ask_what_happened(case, "SAFE_ASK_WH")
+    if (REFERENCE_LAST and ask_name_enabled() and not case.get("full_name")
+            and not case.get("name_step") and case.get("safe_to_chat") != "no"):
+        case["ref_due"] = True
+        return "SAFE_NAME"
+    return "FOLLOW_SAFE"
+
+
+_QUESTION_WORDS = re.compile(
+    r"^\W*(?:can|could|may|is|are|am|do|does|did|will|would|should|must|how|what|when|where|"
+    r"which|who|why|boleh|apa|bisa|pwede|paano|ano)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_a_question(message: str, a: "Assessment") -> bool:
+    """A real question of hers, not an answer to ours."""
+    text = (message or "").strip()
+    if not text or _yes_no(text) or _SAFE_WORD.search(text) or _NOT_SAFE_WORD.search(text):
+        return False
+    return "?" in text or bool(_QUESTION_WORDS.search(text)) or asks_own_rights(text) or a.level == "P4"
 
 
 def _yes_no(message: str) -> str | None:
@@ -514,6 +635,10 @@ def _finish_triage(case: dict[str, Any]) -> str:
     asked = case.get("asked") or []
     if case.get("level") in {"P3", "P4"}:
         case["awaiting"] = None
+        if REFERENCE_LAST and case.get("level") == "P3":
+            # The template up to its ask; the ticket paragraph goes last. (A P4 case is
+            # a question the records did not answer: P4_TICKET, as before.)
+            return _ask_what_happened(case, "P3_ASK")
         return "P3"
     if case.get("complaint_type") == "overwork":
         case["awaiting"] = "sleep_check"
@@ -648,14 +773,18 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
             return case, "FOLLOW_NOT_SAFE"
         if _SAFE_WORD.search(message or ""):
             case["safe_status"] = "safe"
+            was_awaiting_story = case.get("awaiting") == "what_happened"
             case["awaiting"] = None
-            return case, "FOLLOW_SAFE"
+            if was_awaiting_story:
+                case["awaiting"] = "what_happened"
+                return case, "FOLLOW_SAFE"
+            return case, _after_safe(case)
         if case.get("awaiting") == "suicide_check":
             case["awaiting"] = None
             _absorb(case, a)
             if clearly_safe_after_suicide_template(message):
                 case["safe_status"] = "safe"
-                return case, "FOLLOW_SAFE"
+                return case, _after_safe(case)
             case["safe_status"] = "not_safe"
             case["urgent"] = True
             return case, "FOLLOW_SUICIDE_NOW"
@@ -700,9 +829,18 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
 
     # Open case, and a new, higher level: triage for what the new level asks.
     if rank(case.get("level")) > rank(previous) and next_question(case):
+        if case.get("awaiting") == "what_happened":
+            case["awaiting"] = None
+            case["wh_step"] = "done"
         return case, _ask_or_finish(case)
 
     awaiting = case.get("awaiting")
+    if awaiting == "what_happened":
+        # Her account, or whatever she sends instead: on the ticket, and on to her
+        # name or the reference message.
+        case["awaiting"] = None
+        case["wh_step"] = "done"
+        return case, "WH_DONE"
     if waiting_for_time:
         if a.best_time or _GIVES_TIME.search(message or ""):
             case["awaiting"] = None
@@ -721,6 +859,8 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
         case["awaiting"] = None
         if answer == "yes":
             return case, _go_p1(case, "very unwell or unsafe after no sleep")
+        if what_happened_due(case):
+            return case, _ask_what_happened(case, "ASK_WH")
         return case, "FOLLOW_OTHER"
     if awaiting == "safe_yesno" and answer:
         case["awaiting"] = None
@@ -729,7 +869,13 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
             case["urgent"] = True
             return case, "FOLLOW_NOT_SAFE"
         case["safe_status"] = "safe"
-        return case, "FOLLOW_SAFE"
+        return case, _after_safe(case)
+
+    # A question of hers while "safe" / "not safe" is still open: answered from the
+    # records if they can, then the safety question again (the node decides).
+    if (ANSWER_WHILE_SAFETY_PENDING and awaiting in {"safe_word", "safe_yesno"}
+            and asks_a_question(message, a)):
+        return case, "SAFETY_KB"
 
     # An open P1/P2 case: no free-form advice, whatever the message was.
     if case.get("level") in {"P1", "P2"}:
@@ -840,6 +986,10 @@ def name_due(case: dict[str, Any], kind: str | None, previous_reply: str | None 
             or case.get("awaiting")):
         return False
     level = case.get("level")
+    if kind == "SAFE_NAME":  # she is safe and has told us what happened already
+        return True
+    if kind == "WH_DONE":  # after what happened, when she has said she is safe
+        return case.get("safe_status") == "safe"
     if kind == "FOLLOW_SAFE":  # she said she is safe: after P1, NOT-SAFE, the suicide template or Q1
         return True
     if level == "P1":
@@ -923,8 +1073,11 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
     if case is not None and ask_name_enabled() and case.get("name_step") == "asked":
         name = reply_name(message)
         if name:
-            return {"complaint_step": {"kind": "NAME_SAVED", "message": message,
-                                       "case": {**case, "full_name": name, "name_step": "given"}}}
+            saved = {**case, "full_name": name, "name_step": "given"}
+            if REFERENCE_LAST and saved.get("ref_due"):
+                saved["ref_due"] = False  # the reference message goes with the thanks
+                saved["ref_closing"] = True
+            return {"complaint_step": {"kind": "NAME_SAVED", "message": message, "case": saved}}
         case = {**case, "name_step": "declined"}
 
     a = await assess(message, state.get("history_text") or "", _pending_text(case))
@@ -938,6 +1091,7 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
         previous_reply = case.get("last_reply")
         new_case, kind = advance(case, a, message)
         note_name(new_case, message, state)
+        kind = _finish_kind(new_case, kind, message)
         if kind == "SILENT":
             # On the ticket, with nothing sent (_classify_with_prefetch writes it).
             return {"suppress_reply": True, "reply": "",
@@ -951,6 +1105,7 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
     if a.level in {"P1", "P2", "P3"}:
         new_case, kind = open_case(a)
         note_name(new_case, message, state)
+        kind = safety_once(new_case, kind, message)
         return {"complaint_step": {"kind": kind, "case": new_case, "message": message, "new": True,
                                    "assessment": asdict(a)},
                 "complaint_p4": None}
@@ -984,6 +1139,17 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
         return {"complaint_step": {"kind": "P4", "case": None, "message": message,
                                    "assessment": asdict(a)}}
     return None
+
+
+def _finish_kind(case: dict[str, Any], kind: str | None, message: str) -> str | None:
+    """The reference message when it is still to come, and a safety template once."""
+    if REFERENCE_LAST and case.get("ref_due") and kind in _BECOMES_REFERENCE:
+        kind = "REF_CLOSE"
+        case["last_reply"] = kind
+    kind = safety_once(case, kind, message)
+    if kind in _CARRIES_REFERENCE and case.get("ref_due"):
+        case["ref_due"] = False
+    return kind
 
 
 def _pending_text(case: dict[str, Any] | None) -> str | None:

@@ -209,6 +209,41 @@ P4_TICKET = (
     "you during the next working day. Your reference is {ref}."
 )
 
+# 18 Dec 2026 live tests. The lines below are PENDING THOMAS APPROVAL; the only words
+# taken from the approved templates are marked so.
+#
+# A second message inside 10 minutes of a safety template, when it adds something:
+# the template is not sent again (complaint_triage.SAFETY_TEMPLATE_ONCE).
+SAFETY_ADDED = (
+    "Thank you, I've added this to your case {ref}. Please call 999 if you are in danger."
+)
+# Her question while "safe" / "not safe" is still open (ANSWER_WHILE_SAFETY_PENDING),
+# after a short answer from the records.
+SAFETY_REASK = 'Are you safe right now? Please reply "safe" or "not safe".'
+# Once she is safe, every path asks what happened (ASK_WHAT_HAPPENED). The evidence
+# sentence is the P3 template's own.
+SAFE_LEAD = "I'm glad you're safe right now."
+WHAT_HAPPENED = (
+    "Please tell us what happened. If you have messages, photos, or payment records, and "
+    "it is safe to keep them, please keep them."
+)
+# The P3 template without its ticket paragraph, which now goes last (REFERENCE_LAST).
+# Thomas's sentences, split, not reworded.
+P3_ASK_FIRST = P3.split("\n\nWe have issued a ticket.")[0]
+THANKS_FOR_TELLING = "Thank you for telling us."
+# After the no-sleep template's own question, answered no.
+ASK_WH_LEAD = "Thank you for letting us know."
+# The reference message at the end. P4_TICKET's sentences (the P3 template's own), and
+# on a P1/P2 case the 999 sentence of FOLLOW_SAFE.
+REFERENCE_CLOSE = P4_TICKET
+REFERENCE_CLOSE_DANGER = " If you are in danger at any time, call 999."
+
+
+def reference_close(ref: str | None, *, high: bool) -> str:
+    text = follow_up(REFERENCE_CLOSE, ref)
+    return text + (REFERENCE_CLOSE_DANGER if high else "")
+
+
 # In helper complaint replies there must never be any of these. Every template above
 # is checked by scripts/selfcheck_golive.py; the one model-written answer (P4) is
 # checked when it is written.
@@ -281,6 +316,16 @@ def p3(ref: str | None, complaint_type: str | None, rest_day_span: str | None = 
     return template.format(
         ask=P3_ASK.get(complaint_type or "", P3_ASK_DEFAULT), ref_sentence=_ref_sentence(ref)
     )
+
+
+def p3_first(complaint_type: str | None, rest_day_span: str | None = None) -> str:
+    """The P3 template up to its ticket paragraph (REFERENCE_LAST)."""
+    template = P3_ASK_FIRST
+    if rest_day_span and complaint_type == "rest_day":
+        template = template.replace(
+            "Please tell us {ask}.", P3_REST_DAY_REFLECTED.format(span=rest_day_span)
+        )
+    return template.format(ask=P3_ASK.get(complaint_type or "", P3_ASK_DEFAULT))
 
 
 def question(pending: str | None, *, first: bool, sexual: bool = False) -> str:

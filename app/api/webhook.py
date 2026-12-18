@@ -868,6 +868,8 @@ async def handle_outbound(message: IncomingMessage) -> None:
     # any other route ever produces a copy of our own reply, because the
     # failure it prevents is not a duplicate message, it is permanent silence.
     if message_service.echoes_our_own_send(message.customer_number, message.body):
+        # A send that timed out is waiting on this to know it was delivered.
+        message_service.note_echo(message.customer_number, message.body)
         message_service.mark_sent_by_bot(message.whapi_message_id)
         await message_service.store_own_echo(conversation["id"], message)
         logger.warning(

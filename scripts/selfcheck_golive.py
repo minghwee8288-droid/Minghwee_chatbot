@@ -1818,11 +1818,12 @@ async def scenario_complaint_triage():
     w = ComplaintWorld()
     _r, a1 = await w.turn("salary not paid for 2 months", _h("P3", "salary"))
     _r, a2 = await w.turn("yes", {"speaker": "helper", "level": "none"})
+    # 18 Dec 2026 (REFERENCE_LAST): the ticket paragraph goes last, after her answer.
     check("complaint 5: unpaid salary -> ticket P3 medium priority, Q1, then the P3 template asking "
-          "for the salary months",
+          "for the salary months, its ticket paragraph held back",
           a1 == Q.Q1 and "Please tell us which salary months are affected." in a2
           and "offer mediation" in a2 and w.ticket()["complaint_level"] == "P3"
-          and w.ticket()["priority"] == "medium" and f"`{w.ticket()['ticket_number']}`" in a2)
+          and w.ticket()["priority"] == "medium" and "We have issued a ticket" not in a2)
 
     # 6. P4: answered, no ticket.
     w = ComplaintWorld()
@@ -1896,14 +1897,16 @@ async def scenario_complaint_triage():
           and t["captured_info"]["complaint"]["safe_status"] == "not_safe" and r10.get("reply_must_send"))
     _r, a10b = await w.turn("safe", {"speaker": "helper", "level": "none"})
     _r, a10c = await w.turn("she took my things", {"speaker": "helper", "level": "none"})
+    # 18 Dec 2026: 'safe' -> what happened; her answer -> her name (ASK_WHAT_HAPPENED).
     check("complaint 10: 'safe' and any other message get their fixed lines, and every message is "
           "on the ticket",
-          a10b.startswith("I'm glad you're safe right now.")
-          and a10c.startswith("Thank you, we have added this to your case") and "995" in a10c
+          a10b.startswith("I'm glad you're safe right now.") and Q.WHAT_HAPPENED in a10b
+          and a10c.startswith("Thank you for telling us.") and Q.NAME_QUESTION in a10c
           and "she took my things" in str(w.ticket()["captured_info"]["follow_ups"]))
     _r, again = await w.turn("she hit me again right now", _h("P1", "physical"))
-    check("complaint 10: a new P1 sign on an open case -> the P1 template again",
-          again.startswith("I'm very sorry this is happening."))
+    check("complaint 10: a new P1 sign on an open case inside 10 minutes of the P1 template -> "
+          "added to the case with the short 999 line, not the template again",
+          again.startswith("Thank you, I've added this to your case") and "999" in again)
 
     # 11. No FCC number: no placeholder anywhere.
     with patch.object(settings, "fcc_contact_number", ""):
@@ -2105,30 +2108,35 @@ async def scenario_complaint_name():
     w, out = await walk([hit, ("no", N)])
     check("name 1: hit last week -> safety question -> 'no' -> the urgent 999 reply, no name question",
           "999" in out[1][1] and not any(asks(r) for r, _ in out))
-    w, out = await walk([hit, ("no", N), ("safe", N), ("Maria", N)])
-    check("name 2: ...then 'safe' -> the safe line unchanged, the name question as its own message",
-          out[2][1].startswith("I'm glad you're safe right now.") and ASK not in out[2][1]
-          and asks(out[2][0]))
-    check("name 2: 'Maria' -> saved on the ticket as captured_info.details.full_name",
+    # 18 Dec 2026: safe -> what happened -> her answer -> the name question -> the reference.
+    asked_in = lambda r, reply: asks(r) or ASK in reply  # noqa: E731
+    w, out = await walk([hit, ("no", N), ("safe", N), ("she pushed me in the kitchen", N), ("Maria", N)])
+    check("name 2: ...then 'safe' -> the safe line, what happened; her answer -> the name question",
+          out[2][1].startswith("I'm glad you're safe right now.") and not asked_in(*out[2])
+          and _ct_t.WHAT_HAPPENED in out[2][1] and asked_in(*out[3]))
+    check("name 2: 'Maria' -> saved on the ticket as captured_info.details.full_name, then the reference",
           (w.ticket()["captured_info"].get("details") or {}).get("full_name") == "Maria"
-          and "Maria" in out[3][1])
-    w, out = await walk([hit, ("no", N), ("safe", N), ("skip", N), ("I'm safe", N)])
-    check("name 2: skipped, then 'I'm safe' again -> the safe line again, never the name question twice",
-          asks(out[2][0]) and out[4][1].startswith("I'm glad you're safe") and not asks(out[4][0]))
+          and "Maria" in out[4][1] and f"`{w.ticket()['ticket_number']}`" in out[4][1])
+    w, out = await walk([hit, ("no", N), ("safe", N), ("she pushed me", N), ("skip", N), ("I'm safe", N)])
+    check("name 2: skipped -> the reference message; then 'I'm safe' again -> the safe line, never the "
+          "name question twice",
+          asked_in(*out[3]) and "We have issued a ticket" in out[4][1]
+          and out[5][1].startswith("I'm glad you're safe") and not asked_in(*out[5]))
     # 3
     w, out = await walk([("she is hitting me right now", _h("P1", "physical", p1_signs=["now"])),
-                         ("help me", N), ("I'm safe", N)])
-    check("name 3: P1 emergency -> no name question until 'I'm safe'",
-          not asks(out[0][0]) and not asks(out[1][0]) and asks(out[2][0])
-          and out[0][1].startswith("I'm very sorry this is happening."))
+                         ("help me", N), ("I'm safe", N), ("she hit me with a stick", N)])
+    check("name 3: P1 emergency -> no name question until 'I'm safe' and what happened",
+          not asked_in(*out[0]) and not asked_in(*out[1]) and not asked_in(*out[2])
+          and asked_in(*out[3]) and out[0][1].startswith("I'm very sorry this is happening."))
     # 4
     for answer in ("no", "alone", "yes", "hmm"):
         w, out = await walk([("i want to die", _h("P1", "self_harm")), (answer, N)])
         check(f"name 4: suicide template -> '{answer}' -> the 995 line, no name question",
               out[1][1].startswith("Please call 995 now") and not any(asks(r) for r, _ in out))
-    w, out = await walk([("i want to die", _h("P1", "self_harm")), ("I'm ok", N)])
-    check("name 4: suicide template -> 'I'm ok' -> the safe line, then the name question",
-          out[1][1].startswith("I'm glad you're safe") and asks(out[1][0]) and not asks(out[0][0]))
+    w, out = await walk([("i want to die", _h("P1", "self_harm")), ("I'm ok", N), ("work is too much", N)])
+    check("name 4: suicide template -> 'I'm ok' -> the safe line and what happened, then the name question",
+          out[1][1].startswith("I'm glad you're safe") and not asked_in(*out[1])
+          and asked_in(*out[2]) and not asks(out[0][0]))
     # 5
     w, out = await walk([hit, ("yes", N), ("no", N), ("yes", N), ("no", N)])
     check("name 5: P2 -> every triage question as today, none with the name -> the P2 template "
@@ -2136,17 +2144,21 @@ async def scenario_complaint_name():
           not any(asks(r) for r, _ in out[:4]) and out[4][1].startswith("Thank you for telling us.")
           and ASK not in out[4][1] and asks(out[4][0]))
     w, out = await walk([("i have not slept for 2 days", _h("P2", "overwork")),
-                         ("yes i am safe", N), ("no", N)])
-    check("name 5: the no-sleep template asks its own question first; the name after her 'no'",
-          not asks(out[1][0]) and asks(out[2][0]))
+                         ("yes i am safe", N), ("no", N), ("she makes me clean all night", N)])
+    check("name 5: the no-sleep template asks its own question first; what happened after her 'no', "
+          "then the name",
+          not asked_in(*out[1]) and _ct_t.WHAT_HAPPENED in out[2][1] and not asked_in(*out[2])
+          and asked_in(*out[3]))
     # 6
     salary = ("my employer did not pay my salary for 2 months", _h("P3", "salary"))
-    w, out = await walk([salary, ("yes", N), ("skip", N), ("she still did not pay", _h("P3", "salary")),
-                         ("ok", N)])
-    check("name 6: P3 safe -> the P3 template unchanged -> the name question",
-          out[1][1].startswith("I'm sorry you are dealing with this.") and asks(out[1][0]))
-    check("name 6: 'skip' -> never asked again, nothing blocked",
-          not any(asks(r) for r, _ in out[2:]) and "added it to your case" in out[3][1]
+    w, out = await walk([salary, ("yes", N), ("january and february", N), ("skip", N),
+                         ("she still did not pay", _h("P3", "salary")), ("ok", N)])
+    check("name 6: P3 safe -> the P3 template's ask -> her answer -> the name question",
+          out[1][1].startswith("I'm sorry you are dealing with this.") and not asked_in(*out[1])
+          and asked_in(*out[2]))
+    check("name 6: 'skip' -> the reference message, never asked again, nothing blocked",
+          "We have issued a ticket" in out[3][1] and not any(asked_in(r, t) for r, t in out[3:])
+          and "added it to your case" in out[4][1]
           and not (w.ticket()["captured_info"].get("details") or {}).get("full_name"))
     w, out = await walk([salary, ("hmm", N)])
     check("name 6: P3 with no clear 'safe' -> no name question", not any(asks(r) for r, _ in out))
@@ -2426,8 +2438,9 @@ async def scenario_complaint_warm():
     await w.turn("my ma'am beat me just now, I'm bleeding", _h("P1", "physical"))
     _r, s1 = await w.turn("not safe", none)
     _r, s2 = await w.turn("not safe", none)
-    check("warm: a safety message is never shortened: 'not safe' twice -> the 999 line twice",
-          s1.startswith("Please call the police on 999 now.") and s2 == s1)
+    # 18 Dec 2026 (SAFETY_TEMPLATE_ONCE): the same safety template is not sent twice in 10 minutes.
+    check("warm: 'not safe' twice -> the 999 line once; the bare repeat is on the case, nothing sent",
+          s1.startswith("Please call the police on 999 now.") and s2 == "")
     w = ComplaintWorld()
     _r, first = await w.turn("she hit me last week", _h("P2", "physical", facts_complete=True, answers={"Q1": "yes"}))
     check("warm: she already said she is safe -> Q1 is not asked, and the first question asked has the acknowledgement",
@@ -4513,6 +4526,314 @@ async def scenario_send_back_format() -> None:
           out and "Here's how it works" not in out[-1] and "send your helper home" not in out[-1])
 
 
+# --- 18 Dec 2026 live tests: the complaint flow ----------------------------------
+
+_DEC18_SWITCHES = ("SAFETY_TEMPLATE_ONCE", "REFERENCE_LAST", "ASK_WHAT_HAPPENED",
+                   "ANSWER_WHILE_SAFETY_PENDING")
+
+
+@contextlib.contextmanager
+def _dec18(**switches):
+    """The complaint switches of 18 Dec, as given (the rest left as they are)."""
+    with contextlib.ExitStack() as stack:
+        for name, value in switches.items():
+            target = _msg if name in {"RESEND_AFTER_NO_ECHO", "TYPING_TIME_CAP"} else _ct
+            stack.enter_context(patch.object(target, name, value))
+        yield
+
+
+async def scenario_complaint_dec18() -> None:
+    """18 Dec 2026: one safety message per case, the send that timed out, the order
+    after "safe", what happened on every path, and a question while safety is open."""
+    import httpx
+
+    from app.whapi.client import WhapiError
+    from app.whapi.debouncer import MessageDebouncer
+
+    N = {"speaker": "helper", "level": "none"}
+    scolded = ("My employer scolded me", _h("P3", "verbal"))
+    P1_START = "I'm very sorry this is happening."
+    ASK = _ct_t.NAME_QUESTION
+
+    async def walk(turns, *, kb=None):
+        w = ComplaintWorld()
+        out = []
+        with contextlib.ExitStack() as stack:
+            if kb is not None:
+                stack.enter_context(patch.object(_ct_node, "_kb_answer", new=kb))
+            for text, llm in turns:
+                out.append(await w.turn(text, llm))
+        return w, out
+
+    def all_text(result, reply):
+        return "\n".join([reply, *(result.get("extra_replies") or [])])
+
+    def one_question(result, reply):
+        return all_text(result, reply).count("?") <= 1
+
+    def sent(out):  # every message the helper got, in order
+        return [t for r, reply in out for t in [reply, *(r.get("extra_replies") or [])] if t]
+
+    for name in _DEC18_SWITCHES:
+        check(f"dec18: {name} defaults to true", getattr(_ct, name) is True)
+    check("dec18: RESEND_AFTER_NO_ECHO and TYPING_TIME_CAP default to true",
+          _msg.RESEND_AFTER_NO_ECHO is True and _msg.TYPING_TIME_CAP is True)
+
+    # a. Two messages inside one grouping wait are one turn, and that turn sends ONE P1.
+    batches: list[list[str]] = []
+
+    async def record(phone, batch):
+        batches.append([m.body for m in batch])
+
+    debouncer = MessageDebouncer(5.0, record, lambda m: 0.3)
+    await debouncer.add(message("no", mid="d18-1"))
+    await asyncio.sleep(0.1)
+    await debouncer.add(message("she hit me", mid="d18-2"))
+    await asyncio.sleep(0.6)
+    check("dec18 a: 'no' and 'she hit me' inside the grouping wait -> one batch, both messages",
+          batches == [["no", "she hit me"]])
+    w, out = await walk([scolded, ("no\nshe hit me", _h("P1", "physical"))])
+    p1s = [t for t in sent(out) if t.startswith(P1_START)]
+    check("dec18 a: the merged turn -> ONE not-safe message, with the reference",
+          len(p1s) == 1 and f"`{w.ticket()['ticket_number']}`" in p1s[0] and len(w.rows) == 1)
+
+    # b. The second message lands after the turn started (the next pass): no second P1.
+    for second, llm in (("she hit me", _h("P1", "physical")), ("she threatned me", _h("P1", "verbal"))):
+        w, out = await walk([scolded, ("no", N), (second, llm), ("he hit me again", llm)])
+        texts = sent(out)
+        check(f"dec18 b: 'no', then '{second}' on the next pass -> one full P1 message, then the "
+              "short 'added to your case' line once, then nothing",
+              len([t for t in texts if t.startswith(P1_START)]) == 1
+              and out[2][1].startswith("Thank you, I've added this to your case")
+              and f"`{w.ticket()['ticket_number']}`" in out[2][1] and "999" in out[2][1]
+              and out[3][1] == "" and len(w.rows) == 1
+              and second in str(w.ticket()["captured_info"]["follow_ups"])
+              and "he hit me again" in str(w.ticket()["captured_info"]["follow_ups"]))
+    w, out = await walk([scolded, ("no", N), ("not safe", N), ("not safe", N)])
+    check("dec18 b: a bare repeat that would bring a safety line back, with nothing new -> nothing "
+          "sent, still on the ticket",
+          out[2][1].startswith("Please call the police on 999 now.") and out[3][1] == ""
+          and len([f for f in w.ticket()["captured_info"]["follow_ups"] if f["message"] == "not safe"]) == 2)
+    w, out = await walk([scolded, ("no", N), ("please help", N)])
+    check("dec18 b: a message that does not bring the template back gets today's line",
+          out[2][1].startswith("Thank you, we have added this to your case"))
+    with patch.object(_ct, "SAFETY_WINDOW_SECONDS", -1):
+        w, out = await walk([scolded, ("no", N), ("she hit me", _h("P1", "physical"))])
+    check("dec18 b: outside the 10-minute window the template goes again",
+          len([t for t in sent(out) if t.startswith(P1_START)]) == 2)
+    w, out = await walk([("my ma'am beat me just now, I'm bleeding", _h("P1", "physical")),
+                         ("i want to die", _h("P1", "self_harm"))])
+    check("dec18 b: a DIFFERENT safety template inside the window still goes (P1 -> suicide)",
+          out[1][1].startswith(_ct_t.P1_SUICIDE[:30]))
+    check("dec18 b: when the template went is kept on the ticket, so the next turn sees it",
+          "P1" in (w.ticket()["captured_info"]["triage"].get("safety_sent") or {}))
+
+    # c. A send that timed out.
+    convo = {"id": 3766, "customer_number": "6590000000"}
+    body = _ct_t.p1_emergency("CB-2026-0347")
+
+    def timed_out():
+        try:
+            raise httpx.ReadTimeout("timed out")
+        except httpx.ReadTimeout as exc:
+            raise WhapiError("Whapi request to /messages/text failed: timed out") from exc
+
+    async def send_case(echo_after=None, resend_fails=False, cause="timeout"):
+        calls = []
+
+        async def send_text(phone, text, typing_time=0):
+            calls.append(text)
+            if len(calls) == 1:
+                if echo_after is not None:
+                    async def echo():
+                        await asyncio.sleep(echo_after)
+                        _msg.note_echo(phone, text)
+                    asyncio.ensure_future(echo())
+                if cause == "timeout":
+                    timed_out()
+                raise WhapiError("Whapi 500: down")
+            if resend_fails:
+                timed_out()
+            return {"sent": True, "message": {"id": f"resent-{len(calls)}"}}
+
+        inserted = AsyncMock(return_value={"id": 1})
+        with patch.object(_msg.whapi, "send_text", new=send_text), \
+                patch.object(_msg, "_insert_ignoring_duplicates", new=inserted), \
+                patch.object(_msg.conversation_service, "touch_outbound", new=AsyncMock()), \
+                patch.object(_msg, "ECHO_WAIT_SECONDS", 1.0):
+            try:
+                await _msg.send_bot_reply(convo, body)
+                raised = False
+            except WhapiError:
+                raised = True
+        return calls, inserted.await_count, raised
+
+    calls, rows, raised = await send_case(echo_after=0.2)
+    check("dec18 c: ReadTimeout, then Whapi's echo of that text -> delivered, no resend, no error",
+          len(calls) == 1 and not raised and rows == 0)
+    calls, rows, raised = await send_case(echo_after=None)
+    check("dec18 c: ReadTimeout and no echo -> exactly one resend, stored once",
+          len(calls) == 2 and calls[0] == calls[1] and not raised and rows == 1)
+    calls, rows, raised = await send_case(echo_after=None, resend_fails=True)
+    check("dec18 c: the resend fails too -> the error goes up (the chat to a human), no third send",
+          len(calls) == 2 and raised)
+    calls, rows, raised = await send_case(cause="5xx")
+    check("dec18 c: any other failure after sending -> not resent, as before",
+          len(calls) == 1 and raised)
+    with _dec18(RESEND_AFTER_NO_ECHO=False):
+        calls, rows, raised = await send_case(echo_after=0.2)
+    check("dec18 c: RESEND_AFTER_NO_ECHO off -> the ReadTimeout raises at once, as before",
+          len(calls) == 1 and raised)
+    _msg.mark_body_sent_by_bot("+6590000001", "Your reference is CB-1.")
+    echo = message("Your reference is CB-1.", mid="echo-1", phone="+6590000001", from_me=True)
+    with patch.object(_wh, "_already_processed", return_value=False), \
+            patch.object(_wh.message_service, "was_sent_by_bot", new=AsyncMock(return_value=False)), \
+            patch.object(_wh.conversation_service, "get_by_phone", new=AsyncMock(return_value={"id": 5})), \
+            patch.object(_wh.message_service, "store_own_echo", new=AsyncMock()):
+        await _wh.handle_outbound(echo)
+    check("dec18 c: the webhook's echo of our own text is what the timed-out send waits for",
+          await _msg._echo_seen("+6590000001", "Your reference is CB-1.", 0.0, 0.1))
+    w, out = await walk([scolded, ("no", N)])
+    # The send of out[1] failed: the chat went to a human, then she wrote again.
+    _r, after = await w.turn("are you there", N)
+    check("dec18 c: a send that failed leaves no orphan: the next turn uses the same case and ticket",
+          len(w.rows) == 1 and "are you there" in str(w.ticket()["captured_info"]["follow_ups"])
+          and not after.startswith(P1_START))
+
+    # d. typing_time never comes near the 30 s read timeout.
+    longest = max((_ct_t.p1_emergency("CB-2026-0347"), _ct_t.P1_SUICIDE, _ct_t.p2_sleep("CB-1", "2 days"),
+                   _ct_t.p2_general("CB-1"), _ct_t.NOT_SAFE_TO_CHAT), key=len)
+    values = []
+    for indicator in (True, False):
+        for short in (True, False):
+            for seconds in (0.5, 60.0):
+                with patch.object(settings, "typing_indicator", indicator), \
+                        patch.object(settings, "short_send_typing", short), \
+                        patch.object(settings, "send_typing_seconds", seconds):
+                    values.append(_msg.typing_time_for(longest))
+    check("dec18 d: typing_time for the longest safety message stays at or under 5 s in every "
+          "setting (Whapi's read timeout is 30 s)",
+          max(values) <= _msg.MAX_TYPING_SECONDS < 30 and len(longest) > 400)
+    with patch.object(settings, "typing_indicator", False), \
+            patch.object(settings, "short_send_typing", True), \
+            patch.object(settings, "send_typing_seconds", 0.5):
+        today = _msg.typing_time_for(longest)
+    check("dec18 d: today's settings are unchanged by the cap (0.5 s without the indicator)", today == 0.5)
+
+    # e. scolded -> safe -> what happened -> answer -> name -> reference.
+    w, out = await walk([scolded, ("safe", N), ("she shouted at me for an hour", N), ("Siti", N)])
+    ref = f"`{w.ticket()['ticket_number']}`"
+    check("dec18 e: the ticket is raised on the first message, before anything is answered",
+          w.ticket() is not None and len(w.rows) == 1)
+    check("dec18 e: 'safe' -> 'Please tell us what happened...' with the evidence line, no ticket "
+          "paragraph, no name question",
+          "Please tell us what happened." in out[1][1] and "please keep them" in out[1][1]
+          and "We have issued a ticket" not in out[1][1] and ASK not in all_text(*out[1])
+          and ref not in out[1][1])
+    check("dec18 e: her answer -> the name question alone",
+          out[2][1] == f"{_ct_t.THANKS_FOR_TELLING} {ASK}" and not out[2][0].get("extra_replies"))
+    check("dec18 e: her name -> thanks, then 'We have issued a ticket ... next working day ... reference'",
+          out[3][1].startswith("Thank you, Siti.") and "We have issued a ticket." in out[3][1]
+          and "next working day" in out[3][1] and ref in out[3][1]
+          and (w.ticket()["captured_info"].get("details") or {}).get("full_name") == "Siti")
+    check("dec18 e: one question open at a time, all the way",
+          all(one_question(*o) for o in out)
+          and "she shouted at me for an hour" in w.ticket()["captured_info"]["complaint"]["facts_in_her_words"])
+    w, out = await walk([scolded, ("safe", N), ("she shouted at me", N), ("skip", N)])
+    check("dec18 e: she skips her name -> the reference message on that same reply",
+          "We have issued a ticket." in out[3][1] and f"`{w.ticket()['ticket_number']}`" in out[3][1])
+    w, out = await walk([scolded, ("safe", N), ("she shouted", N), ("ok", N), ("thanks", N)])
+    check("dec18 e: after the reference has gone, it is not sent again",
+          sum("We have issued a ticket." in t for t in sent(out)) == 1)
+
+    # f. not enough food -> no -> not-safe -> safe -> what happened -> name -> reference.
+    food = ("she doesn't give me enough food", _h("P2", "food"))
+    w, out = await walk([food, ("no", N), ("safe", N), ("only rice once a day", N), ("Ana", N)])
+    ref = f"`{w.ticket()['ticket_number']}`"
+    check("dec18 f: 'no' -> the not-safe (P1) template",
+          out[1][1].startswith(P1_START))
+    check("dec18 f: 'safe' -> what happened, not the name",
+          out[2][1].startswith("I'm glad you're safe right now.") and _ct_t.WHAT_HAPPENED in out[2][1]
+          and ASK not in all_text(*out[2]))
+    check("dec18 f: her answer -> the name; her name -> the reference, with the 999 line",
+          ASK in out[3][1] and out[4][1].startswith("Thank you, Ana.") and ref in out[4][1]
+          and "call 999" in out[4][1]
+          and "only rice once a day" in w.ticket()["captured_info"]["complaint"]["facts_in_her_words"])
+    w, out = await walk([("she slapped me yesterday at 9pm in the kitchen",
+                          _h("P2", "physical", facts_complete=True)),
+                         ("no", N), ("safe", N)])
+    check("dec18 f: she already said what happened in full -> not asked again; straight to her name",
+          _ct_t.WHAT_HAPPENED not in out[2][1] and ASK in all_text(*out[2]))
+
+    # g. P4: the records' answer, then the ticket and the name as today.
+    async def kb(state):
+        return "Your employer should not keep your passport without your agreement."
+    w, out = await walk([("Can my employer keep my passport?", _h("P4", "general")),
+                         ("yes i am still worried", N), ("Lina", N)], kb=kb)
+    check("dec18 g: P4 -> the KB answer, no ticket; worried -> P4 ticket with the reference and the "
+          "name question; 'Lina' -> thanks",
+          "should not keep your passport" in out[0][1] and len(w.rows) == 1
+          and out[1][1].startswith("We have issued a ticket.") and ASK in all_text(*out[1])
+          and out[2][1] == _ct_t.NAME_THANKS.format(name="Lina"))
+
+    # i. A question while "safe" / "not safe" is open.
+    beat = ("my ma'am beat me just now, I'm bleeding", _h("P1", "physical"))
+    w, out = await walk([beat, ("Can my employer keep my passport?", _h("P2", "confinement"))], kb=kb)
+    check("dec18 i: P1 pending -> 'Can my employer keep my passport?' -> the KB answer, then 'Are you "
+          "safe right now? Please reply \"safe\" or \"not safe\".'",
+          out[1][1] == f"{await kb(None)}\n\n{_ct_t.SAFETY_REASK}")
+    check("dec18 i: the same case, no new ticket, the question on it",
+          len(w.rows) == 1 and "keep my passport" in str(w.ticket()["captured_info"]["follow_ups"])
+          and w.ticket()["captured_info"]["triage"]["awaiting"] == "safe_word")
+    _r, safe_after = await w.turn("safe", N)
+    check("dec18 i: 'safe' afterwards is still read as the answer to the safety question",
+          safe_after.startswith("I'm glad you're safe right now."))
+    w, out = await walk([beat, ("Can my employer keep my passport?", N)], kb=AsyncMock(return_value=None))
+    check("dec18 i: no answer in the records -> today's reply",
+          out[1][1].startswith("Thank you, we have added this to your case"))
+    w, out = await walk([beat, ("she took my passport and my phone", N)], kb=kb)
+    check("dec18 i: a statement, not a question -> today's reply",
+          out[1][1].startswith("Thank you, we have added this to your case"))
+
+    # h. Each switch off = today.
+    with _dec18(SAFETY_TEMPLATE_ONCE=False):
+        w, out = await walk([scolded, ("no", N), ("she hit me", _h("P1", "physical"))])
+    check("dec18 h: SAFETY_TEMPLATE_ONCE off -> the P1 template twice, as on 18 Dec",
+          len([t for t in sent(out) if t.startswith(P1_START)]) == 2)
+    with _dec18(REFERENCE_LAST=False, ASK_WHAT_HAPPENED=False):
+        w, out = await walk([scolded, ("safe", N)])
+    check("dec18 h: REFERENCE_LAST and ASK_WHAT_HAPPENED off -> the P3 template whole, with its "
+          "reference, and the name question beside it",
+          out[1][1] == _ct_t.p3(w.ticket()["ticket_number"], "verbal").replace(
+              w.ticket()["ticket_number"], f"`{w.ticket()['ticket_number']}`")
+          and ASK in (out[1][0].get("extra_replies") or []))
+    with _dec18(REFERENCE_LAST=False, ASK_WHAT_HAPPENED=False):
+        w, out = await walk([food, ("no", N), ("safe", N)])
+    check("dec18 h: ...and 'safe' -> FOLLOW_SAFE with the reference and the name question, as before",
+          out[2][1].startswith("I'm glad you're safe right now. Your reference is")
+          and ASK in (out[2][0].get("extra_replies") or []))
+    with _dec18(REFERENCE_LAST=False):
+        w, out = await walk([food, ("no", N), ("safe", N), ("only rice", N)])
+    check("dec18 h: REFERENCE_LAST off alone -> 'safe' keeps its reference line, then what happened",
+          "Your reference is" in out[2][1] and _ct_t.WHAT_HAPPENED in out[2][1] and ASK in out[3][1])
+    with _dec18(ASK_WHAT_HAPPENED=False):
+        w, out = await walk([food, ("no", N), ("safe", N), ("Ana", N)])
+    check("dec18 h: ASK_WHAT_HAPPENED off alone -> 'safe' -> the name, then the reference",
+          out[2][1] == _ct_t.SAFE_LEAD and ASK in (out[2][0].get("extra_replies") or [])
+          and "We have issued a ticket." in out[3][1])
+    with _dec18(ANSWER_WHILE_SAFETY_PENDING=False):
+        w, out = await walk([beat, ("Can my employer keep my passport?", N)], kb=kb)
+    check("dec18 h: ANSWER_WHILE_SAFETY_PENDING off -> 'added to your case', as on 18 Dec",
+          out[1][1].startswith("Thank you, we have added this to your case"))
+    check("dec18 h: a case that never touches the new keys is written as before",
+          set(_ct_cc.split({"level": "P2"})[1]) == set(_ct_cc._TRIAGE_KEYS))
+    new_lines = (_ct_t.SAFETY_ADDED, _ct_t.SAFETY_REASK, _ct_t.SAFE_LEAD, _ct_t.WHAT_HAPPENED,
+                 _ct_t.THANKS_FOR_TELLING, _ct_t.ASK_WH_LEAD, _ct_t.REFERENCE_CLOSE_DANGER)
+    check("dec18: no new line breaks the FORBIDDEN rules, and the P3 ask is the template's own words",
+          not any(_ct_t.FORBIDDEN.search(t) for t in new_lines)
+          and _ct_t.P3.startswith(_ct_t.P3_ASK_FIRST))
+
+
 async def main() -> int:
     for scenario in (scenario_defaults, scenario_receipt_chat_kind, scenario_ticket_closed,scenario_staff_then_okay, scenario_internal_number, scenario_quoted_reply,
                      scenario_ticket_picked_up, scenario_stale_intake, scenario_helper_rights,
@@ -4527,7 +4848,8 @@ async def main() -> int:
                      scenario_complaint_warm, scenario_complaint_name,
                      scenario_complaint_webhook,
                      scenario_call_context, scenario_dec2026, scenario_confirm,
-                     scenario_send_back_format, scenario_live_3766):
+                     scenario_send_back_format, scenario_live_3766,
+                     scenario_complaint_dec18):
         try:
             await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name

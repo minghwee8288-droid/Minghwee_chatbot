@@ -811,6 +811,10 @@ because the lead is opened early and the ticket is created much later.
 | No closing message and no ticket until the client confirms what we collected | `app/graph/confirm.py` + `info_collector` (the step before the completion branch) + `intent_classifier._confirm_reply` (`CONFIRM_BEFORE_CLOSE_ENABLED`) | 16 Dec 2026. New hire, direct hire, replacement, both transfers, work permit and passport renewal, home leave, the helper's registration and send-back: the last answer gets "Thanks, <Name>. Here's what I have:", the numbered details (short labels, the client's own answers, `Not provided` for one asked and not answered, nothing filled from our records) and "Is everything correct?". A bare yes / ok / thumbs-up is the confirmation (never silence, never the model) and the closing goes out as before, with the ticket. A change is applied and the list shown again ("Updated."); a detail the change opens is shown as `Not provided`, not asked alone; "no" asks what to change; a question is answered and the confirmation asked again. The third round of changes closes with a `confirmation_note` on the ticket. Complaints, speak-to-staff, fee/salary enquiries and services with no fields close as before. Held in `state.confirmation`, cleared on a switch and by the stale-intake reset. |
 | The details list shows the client's own words, never an invented count, and a count correction moves everywhere it applies | `info_collector.client_quotes` / `stated_counts_only` + `state.said_info` + `confirm.own_words` / `reconcile` (`CONFIRM_BEFORE_CLOSE_ENABLED`; the bedroom guard `ALL_AT_ONCE_FIX_ENABLED`) | Live 3766, 16 Dec 2026: "HDB 4 room 2 bathrooms" was listed "HDB 4-5 room" and "2 bedrooms, 2 bathrooms"; "actually 3 kids" left Household "4 adults and 2 kids" and dropped the ages. The extraction (confirming flows only) also returns `_said`, each field's exact words; a quote is kept only if it is in THIS message and only while the field holds the value it came with, and the list shows it (the ticket keeps the filed value). A bedroom/bathroom count not beside that noun in the client's words is not filed. A correction that is only a count is spliced into the old answer; the same old count in another detail moves with it ("I've also changed Household to match"); a household given only as a total is asked once ("Is your household now 7 people?"). Labels distinct per flow ("First-timer or experienced", "Reason for the replacement"...). |
 | A helper's registration closes on two fixed messages | `app/graph/candidate_close.py` (`MESSAGE_1`, `message_2`) from `info_collector`, reference by `ticket_creator` (`CANDIDATE_CLOSE_V2_ENABLED`) | 16 Dec 2026 (live CB-2026-0334). After she confirms: what to send us (1-5, the video tips as `•`), then what happens next (1-6) with "Your reference number is <REF>..." once; without a ticket that sentence is left out. Approved text, `reply_is_fixed`, so no list guard renumbers it. English only; a helper mainly not writing English keeps the translated documents request and the model's closing. Her all-at-once list has one question per item (`ALL_AT_ONCE_FIX_ENABLED`). |
+| The same safety message goes once per case in 10 minutes | `complaint_triage.safety_once` + `triage.safety_sent` / `safety_added` on the ticket (`SAFETY_TEMPLATE_ONCE`) | Live 17-18 Dec (CB-2026-0343, 0347): "no" and "she hit me" seconds apart ran as two turns, and both sent the full P1 template with the same reference. A P1 reply is must-send, so the webhook's repeat guard let it through. Now a message that would bring back a template sent in the last 10 minutes is added to the case. If it says something new, the reply is the short `SAFETY_ADDED` line, once; otherwise nothing is sent. A different safety template (P1 -> suicide) still goes. Messages inside one grouping wait were already one turn (`debouncer`); this covers a message that lands after the turn started. |
+| A send that timed out is not lost and not doubled | `message.send_bot_reply` (`RESEND_AFTER_NO_ECHO`) + `note_echo` from `webhook.handle_outbound`; `typing_time_for` (`TYPING_TIME_CAP`) | 18 Dec, 12:43 UTC: the not-safe reply hit a ReadTimeout after 30 s, was rightly not retried, and the chat went to a human (`bot_error`). Now, after a ReadTimeout, the bot waits up to 10 s for Whapi's from_me echo of that text: if the echo comes, the message was delivered; if not, it is resent once. A second failure still hands the chat over. `typing_time` was not the cause: with the indicator on it is not sent, and otherwise it is 0.5 s (at most 15 s in the client). It is now capped at 5 s. |
+| After "safe": what happened, then her name, then the reference message | `complaint_triage._after_safe` / `what_happened_due` / `_finish_kind` + `triage.wh_step` / `ref_due` (`REFERENCE_LAST`, `ASK_WHAT_HAPPENED`) | A P3 "safe" sent the ask and the ticket paragraph together, with the name question as a separate message, so two questions were open at once. A P2 case that went to P1 never asked what happened. Now every path asks what happened once (unless she already said in full), then her name, then the ticket paragraph with the reference. The ticket is still created on her first message. A skipped name, or any other next message, gets the reference message. P4 is unchanged. |
+| A question while "safe / not safe" is open is answered | `complaint_triage.asks_a_question` -> `SAFETY_KB` in `nodes/complaint_triage` (`ANSWER_WHILE_SAFETY_PENDING`) | 18 Dec, 3766: "Can my employer keep my passport?" got only "added to your case". Now a question the records answer gets the P4 short answer, then "Are you safe right now? Please reply \"safe\" or \"not safe\"". The same case, no new ticket, and safety is still awaited. With no answer in the records, she gets today's reply. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1240,6 +1244,13 @@ Easy to get wrong:
   `CANDIDATE_CLOSE_V2_ENABLED` (`false` = a job seeker's documents request and the
   model-written closing, as before). Verified: both off = the 72b3b98 replays and smoke states
   byte for byte; with every switch off as well, the all-off baseline.
+  Helper-complaint live tests of 17-18 Dec (built 2026-12-18): module constants, default True,
+  each False = the behaviour before. `complaint_triage.SAFETY_TEMPLATE_ONCE` (with
+  `SAFETY_WINDOW_SECONDS` 600), `complaint_triage.REFERENCE_LAST`,
+  `complaint_triage.ASK_WHAT_HAPPENED`, `complaint_triage.ANSWER_WHILE_SAFETY_PENDING`,
+  `message.RESEND_AFTER_NO_ECHO` (with `ECHO_WAIT_SECONDS` 10) and `message.TYPING_TIME_CAP`
+  (with `MAX_TYPING_SECONDS` 5). Verified: all six off = the 7d15b30 complaint replays, ticket
+  data included.
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2282,6 +2293,26 @@ Ordered by what will hurt first.
     wording and the two new lines ("I've also changed ... to match", "Is your household now
     ...?") are PENDING THOMAS APPROVAL.
 
+62. **Helper complaints, live tests of 17-18 Dec (2026-12-18): what is still open.** (a) PENDING
+    THOMAS APPROVAL: the lines in prompt.md's last section (SAFETY_ADDED, the safety re-ask,
+    "I'm glad you're safe right now." + what happened, "Thank you for letting us know.", "Thank
+    you for telling us.", and the 999 sentence added to the reference message). (b) Reported
+    and not changed, as instructed: "during the next working day" in the NOT-safe (P1)
+    message; no "Hi, I'm Claire" on the first complaint reply; a food complaint answered "no"
+    to "are you safe?" gets the police/999 (P1) message; the extra questions (when it
+    happened, the employer's name, what she wants). (c) The 10-minute rule applies only to a
+    message that would bring back the SAME safety template. Any other message in the window
+    (e.g. "please help" after P1) still gets its usual follow-up. (d) A bare "no" answering
+    "Are you safe right now?" still gets the short wait (2.5 s, `DEBOUNCE_AFTER_OUR_QUESTION`),
+    so a second message 2-7 s later is often its own turn. It now gets the short line, not the
+    template again. (e) "What happened" is also asked after the suicide template's "I'm ok",
+    because the brief said every path; Thomas may want that path left out. (f) CB-2026-0344 to
+    0346 were issued (counter 347) and are no longer on `cb_tickets`, so whether the 12:43 UTC
+    failure left an orphan cannot be told from the database now. By design it would not: the
+    ticket is raised before the send, carries the case, and the next turn reads it from
+    `blocked_topics`. (g) The 12:43 UTC failure's own rows are gone, so its conversation could
+    not be identified.
+
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
 arrives. Gathered here so they are asked in one conversation instead of rediscovered one
@@ -2738,6 +2769,23 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-18** - **Helper complaints: one safety message per case, a send that timed out,
+  the order after "safe", what happened on every path, a question while safety is open.**
+  Root causes, from production rows (read-only): on 4443 (CB-2026-0343) and 3766
+  (CB-2026-0347), "no" and the next message arrived 2-7 s apart and ran as two turns (the
+  second was folded into the next pass). Both turns sent the full P1 template, because the
+  severity model re-graded the second message P1 and a P1 reply is must-send. It was not one
+  turn sent twice. The 12:43 UTC ReadTimeout's rows had been cleared. `typing_time` is not
+  sent while the typing indicator is on, so it did not hold the request open. Fixes are in
+  §5, switches in §7, open items in §9.62, wording in prompt.md. Verified:
+  `selfcheck_golive` 564 -> 612 (`scenario_complaint_dec18`, tests a-i). 13 existing checks
+  were rewritten for the new order or the no-repeat rule, and each switch-off check is kept in
+  the new scenario. All six switches off = 7d15b30's 12 complaint replays (ticket data
+  included). Switches on: 34/34 general replays and 268 smoke states identical. Nine faults
+  injected, nine red. Live model (OpenRouter only, fake DB, one real KB row read read-only)
+  on a, b, e, f and i: as intended. The replays also showed an old bug this removes: on the
+  food path, her account ("only rice") was saved as her name. No production writes.
 
 - **2026-12-16** - **The details list: the client's own words, no invented count, corrections
   that carry** (`CONFIRM_BEFORE_CLOSE_ENABLED`; bedroom guard `ALL_AT_ONCE_FIX_ENABLED`). Live

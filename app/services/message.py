@@ -7,11 +7,14 @@ bot share one transcript.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections import OrderedDict
 from datetime import datetime
 from typing import Any
+
+import httpx
 
 from app import timing
 from app.config import settings
@@ -459,21 +462,59 @@ async def _insert_ignoring_duplicates(payload: dict[str, Any]) -> dict[str, Any]
 # SHORT_SEND_TYPING / SEND_TYPING_SECONDS pause, as before.
 SEND_WITHOUT_TYPING_TIME = True
 
+# 18 Dec 2026, each False for the behaviour before it.
+# Whapi holds the request open for typing_time before it answers, so a long hold eats
+# into our 30 s read timeout. Every setting today gives at most 2 s (15 s in the client),
+# and this cap keeps any future value well clear of the timeout.
+TYPING_TIME_CAP = True
+MAX_TYPING_SECONDS = 5
+# The not-safe reply of 18 Dec failed with a ReadTimeout after 30 s and was not retried
+# (correct: Whapi had the request, and a second POST is a second WhatsApp message), so
+# the helper may never have had it and the chat went to a human. Now: wait up to
+# ECHO_WAIT_SECONDS for Whapi's from_me echo of that text (handle_outbound ->
+# note_echo). Echo seen = delivered, do nothing more; no echo = resend once.
+RESEND_AFTER_NO_ECHO = True
+ECHO_WAIT_SECONDS = 10.0
+_ECHO_POLL_SECONDS = 0.25
+_ECHOES: "OrderedDict[tuple[str, str], float]" = OrderedDict()
+_ECHOES_MAX = 500
 
-async def send_bot_reply(conversation: dict[str, Any], body: str) -> dict[str, Any] | None:
-    """Send a bot reply through Whapi and record it as ``is_bot = true``."""
-    body = (body or "").strip()
-    if not body:
-        return None
 
-    phone = conversation["customer_number"]
-    conversation_id = conversation["id"]
+def note_echo(phone: str | None, body: str | None) -> None:
+    """Whapi echoed a text we sent (handle_outbound)."""
+    key = _body_key(phone, body)
+    if not key[1]:
+        return
+    _ECHOES[key] = time.monotonic()
+    _ECHOES.move_to_end(key)
+    while len(_ECHOES) > _ECHOES_MAX:
+        _ECHOES.popitem(last=False)
 
+
+async def _echo_seen(phone: str, body: str, since: float, timeout: float) -> bool:
+    key = _body_key(phone, body)
+    deadline = time.monotonic() + timeout
+    while True:
+        stamp = _ECHOES.get(key)
+        if stamp is not None and stamp >= since:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(_ECHO_POLL_SECONDS)
+
+
+def _timed_out_after_sending(exc: BaseException) -> bool:
+    cause = exc.__cause__
+    return isinstance(cause, httpx.ReadTimeout)
+
+
+def typing_time_for(body: str) -> float:
+    """How long Whapi shows "typing..." before it delivers (0 = the field is not sent)."""
     # Typing indicator scaled to the reply length keeps the thread human.
     # Capped at 2s rather than 6: on a long KB answer the bubble was adding six
     # seconds on top of the debounce window and the graph run, and the client
     # reads that as the bot being slow, not as someone typing.
-    typing_time = max(1, min(len(body) // 25, 2))
+    typing_time: float = max(1, min(len(body) // 25, 2))
     # ...and since 2026-10-12 a fixed half second at most: the indicator now
     # runs from the moment the message is accepted (app/whapi/typing.py), so
     # holding the finished reply back as well only adds to the wait.
@@ -485,17 +526,53 @@ async def send_bot_reply(conversation: dict[str, Any], body: str) -> dict[str, A
     # still 1.4 s with 0.5 s asked for). 0 means the field is not sent at all.
     if SEND_WITHOUT_TYPING_TIME and settings.typing_indicator:
         typing_time = 0
+    if TYPING_TIME_CAP:
+        typing_time = min(typing_time, MAX_TYPING_SECONDS)
+    return typing_time
+
+
+async def send_bot_reply(conversation: dict[str, Any], body: str) -> dict[str, Any] | None:
+    """Send a bot reply through Whapi and record it as ``is_bot = true``."""
+    body = (body or "").strip()
+    if not body:
+        return None
+
+    phone = conversation["customer_number"]
+    conversation_id = conversation["id"]
+
+    typing_time = typing_time_for(body)
     # Before the send, not after: a copy Whapi delivers but does not confirm
     # comes back as a from_me webhook with an id we never learn, and it can
     # arrive before this call returns. See _SENT_BODIES.
     mark_body_sent_by_bot(phone, body)
+    started = time.monotonic()
     try:
         # Includes the typing indicator Whapi holds the message for.
         with timing.step("whapi.send"):
             response = await whapi.send_text(phone, body, typing_time=typing_time)
-    except WhapiError:
-        logger.exception("Failed to deliver bot reply on conversation %s", conversation_id)
-        raise
+    except WhapiError as exc:
+        if not (RESEND_AFTER_NO_ECHO and _timed_out_after_sending(exc)):
+            logger.exception("Failed to deliver bot reply on conversation %s", conversation_id)
+            raise
+        if await _echo_seen(phone, body, started, ECHO_WAIT_SECONDS):
+            # Delivered: handle_outbound stored the echo as ours.
+            logger.warning(
+                "Conversation %s: send timed out but Whapi echoed the message - delivered, "
+                "not resending", conversation_id,
+            )
+            remember_bot_reply(phone, body)
+            await conversation_service.touch_outbound(conversation_id, body, is_bot=True)
+            return None
+        logger.warning(
+            "Conversation %s: send timed out and no echo in %.0fs - resending once",
+            conversation_id, ECHO_WAIT_SECONDS,
+        )
+        mark_body_sent_by_bot(phone, body)
+        try:
+            response = await whapi.send_text(phone, body, typing_time=typing_time)
+        except WhapiError:
+            logger.exception("Failed to deliver bot reply on conversation %s (resend)", conversation_id)
+            raise
 
     message_id = whapi.extract_message_id(response)
     mark_sent_by_bot(message_id)

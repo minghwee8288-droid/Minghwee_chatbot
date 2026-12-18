@@ -4024,3 +4024,88 @@ In the meantime, is there anything else I can help you with?
 Her "all at once" list now has one question per numbered item (it had paired the
 rest-days and salary questions on item 6), under `ALL_AT_ONCE_FIX_ENABLED`. The
 employer lists keep their approved pairs.
+
+## Helper complaints: live tests of 17-18 December
+
+Every line in this section is fixed text, not a model prompt. The new lines are
+PENDING THOMAS APPROVAL. Each change has its own switch in `app/graph/complaint_triage.py`
+(the last two are in `app/services/message.py`); with a switch set to False, that part
+behaves exactly as before.
+
+### The same safety message is not sent twice (`SAFETY_TEMPLATE_ONCE`)
+
+A safety message (the P1, suicide, P2, no-sleep, NOT-SAFE, 999 or 995 line) goes at most
+once per case in 10 minutes. If another message would have triggered the same safety
+message, it is added to the case. If it says something new, the reply is this line, once;
+otherwise nothing is sent:
+
+```
+Thank you, I've added this to your case `CB-2026-0347`. Please call 999 if you are in danger.
+```
+
+### After "safe": what happened, her name, then the reference (`REFERENCE_LAST`, `ASK_WHAT_HAPPENED`)
+
+The ticket is still created on her first message. Only the reference message moves to
+the end.
+
+On a P3 case, her "safe" gets the P3 template up to its ask, unchanged, with the ticket
+paragraph held back:
+
+```
+I'm sorry you are dealing with this. We can explain your options and, if it is suitable and you agree, offer mediation.
+
+Please tell us what happened. If you have messages, photos, or payment records, and it is safe to keep them, please keep them.
+```
+
+On a P1 or P2 case, her "safe" gets this, once per case, unless she has already told us
+in full:
+
+```
+I'm glad you're safe right now.
+
+Please tell us what happened. If you have messages, photos, or payment records, and it is safe to keep them, please keep them.
+```
+
+After the no-sleep template's own question, a "no" gets:
+
+```
+Thank you for letting us know. Please tell us what happened. If you have messages, photos, or payment records, and it is safe to keep them, please keep them.
+```
+
+Her answer gets the name question (wording as before):
+
+```
+Thank you for telling us. So our team knows who to look out for, may I know your name? It's fine to skip this if you prefer.
+```
+
+Her name gets the thank-you line (as before) and then the reference message, which is
+the P3 template's own ticket paragraph. On a P1 or P2 case, FOLLOW_SAFE's 999 sentence
+is added:
+
+```
+Thank you, Siti. I've added your name to your case.
+
+We have issued a ticket. The next available Family Care Consultant will reach out to you during the next working day. Your reference is `CB-2026-0347`. If you are in danger at any time, call 999.
+```
+
+If she skips her name, or sends anything else, the reference message goes out on that
+reply. If her name is already known, it goes right after her answer, after "Thank you
+for telling us."
+
+### A question while "safe / not safe" is open (`ANSWER_WHILE_SAFETY_PENDING`)
+
+If the records answer her question, she gets the P4 short answer (`P4_SYSTEM`, same
+guards), then:
+
+```
+Are you safe right now? Please reply "safe" or "not safe".
+```
+
+The message is still added to the case, and "safe" or "not safe" is still awaited. If
+the records have no answer, she gets the reply she would get today.
+
+### A send that timed out (`RESEND_AFTER_NO_ECHO`, `TYPING_TIME_CAP`)
+
+There is no wording change here. After a Whapi ReadTimeout the bot waits up to 10 s for
+Whapi's echo of the same text. If the echo comes, the message was delivered and nothing
+is resent. If it does not, the message is resent once. `typing_time` is capped at 5 s.

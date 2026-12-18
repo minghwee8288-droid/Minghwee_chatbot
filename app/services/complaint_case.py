@@ -38,6 +38,10 @@ _TRIAGE_KEYS = (
     "stage", "pending", "asked", "answers", "awaiting", "language", "duration",
     "facts_complete", "p1_signs", "last_reply", "short_ref_sent",
 )
+# 18 Dec 2026 (complaint_triage): when each safety template last went out, whether the
+# short "added to your case" line has, whether what happened was asked, and whether the
+# reference message is still to come.
+_LATER_TRIAGE_KEYS = ("safety_sent", "safety_added", "wh_step", "ref_due")
 TABLE = "cb_complaint_cases"
 
 
@@ -61,6 +65,11 @@ def split(case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     # Only once the name question has come up (COMPLAINT_ASK_NAME_ENABLED).
     if case.get("name_step"):
         triage["name_step"] = case["name_step"]
+    # 18 Dec 2026: only once a switch has set them, so a case that never touches
+    # them is written exactly as before.
+    for key in _LATER_TRIAGE_KEYS:
+        if key in case:
+            triage[key] = case[key]
     return complaint, triage
 
 
