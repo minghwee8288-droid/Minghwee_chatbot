@@ -815,6 +815,10 @@ because the lead is opened early and the ticket is created much later.
 | A send that timed out is not lost and not doubled | `message.send_bot_reply` (`RESEND_AFTER_NO_ECHO`) + `note_echo` from `webhook.handle_outbound`; `typing_time_for` (`TYPING_TIME_CAP`) | 18 Dec, 12:43 UTC: the not-safe reply hit a ReadTimeout after 30 s, was rightly not retried, and the chat went to a human (`bot_error`). Now, after a ReadTimeout, the bot waits up to 10 s for Whapi's from_me echo of that text: if the echo comes, the message was delivered; if not, it is resent once. A second failure still hands the chat over. `typing_time` was not the cause: with the indicator on it is not sent, and otherwise it is 0.5 s (at most 15 s in the client). It is now capped at 5 s. |
 | After "safe": what happened, then her name, then the reference message | `complaint_triage._after_safe` / `what_happened_due` / `_finish_kind` + `triage.wh_step` / `ref_due` (`REFERENCE_LAST`, `ASK_WHAT_HAPPENED`) | A P3 "safe" sent the ask and the ticket paragraph together, with the name question as a separate message, so two questions were open at once. A P2 case that went to P1 never asked what happened. Now every path asks what happened once (unless she already said in full), then her name, then the ticket paragraph with the reference. The ticket is still created on her first message. A skipped name, or any other next message, gets the reference message. P4 is unchanged. |
 | A question while "safe / not safe" is open is answered | `complaint_triage.asks_a_question` -> `SAFETY_KB` in `nodes/complaint_triage` (`ANSWER_WHILE_SAFETY_PENDING`) | 18 Dec, 3766: "Can my employer keep my passport?" got only "added to your case". Now a question the records answer gets the P4 short answer, then "Are you safe right now? Please reply \"safe\" or \"not safe\"". The same case, no new ticket, and safety is still awaited. With no answer in the records, she gets today's reply. |
+| The P1 message asks only for "safe", and a "not safe" after it gets the short line | `complaint_templates.p1_emergency` + `complaint_triage` `NOT_SAFE_SHORT` (`NOT_SAFE_CLOSING_V2_ENABLED`, a setting) | The closing is now "When you are safe, please reply "safe" so we can continue helping you. Your reference is CB-…." and the rest of the template is word for word. "safe" continues the flow as before. "not safe" or a bare "no" after it is added to the case and gets the short "added to your case … call 999" line each time (the case marked urgent), never the full template again. |
+| The reference message goes last on every path except suicide | `nodes/complaint_triage` `hold_reference` + `ref_short` (`REFERENCE_LAST_ALL_PATHS`), `SUICIDE_NO_WHAT_HAPPENED` | Live (CB-2026-0349, P2 physical): "This sounds serious … Your reference is" went before the name question. The P2 template and the P4 ticket now go without their reference when her name is asked next. Her name (or her next message, if she skips it) gets the reference: "Your reference is …" after P1/P2, which already said a ticket was issued, or the full ticket paragraph on P3/P4. The P1 message keeps its own reference (its closing names it). The suicide path is as before c1750d3: no "what happened", and its reference as before. The ticket is still raised on her first message. |
+| One complaint case per chat while it is open | `complaint_triage._case_still_open` -> `complaint_case.open_ticket` / `ticket_if_open` (`ONE_CASE_WHILE_OPEN`) | Cases are matched by the open `helper_complaint` ticket on this conversation, read fresh each turn into `blocked_topics`. That read "fails open" (an error returns nothing), so a new complaint could open a second ticket. Before a new case is opened, the open ticket is now read again, and the ticket on the checkpoint's case is re-checked. If either is open, the complaint joins it: re-graded if more serious, level history kept. A resolved or deleted ticket is never joined. |
+| A complaint re-graded to a safety type is stored as dispute_assault only | `complaint_case.write_through` (`SAFETY_LABEL_REPLACES`) | CB-2026-0349 (P3 verbal -> P2 physical) showed "Salary Dispute" and "Safety Report" together. dispute_salary is now replaced, not added beside. A complaint that stays non-safety keeps dispute_salary. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1251,6 +1255,11 @@ Easy to get wrong:
   `message.RESEND_AFTER_NO_ECHO` (with `ECHO_WAIT_SECONDS` 10) and `message.TYPING_TIME_CAP`
   (with `MAX_TYPING_SECONDS` 5). Verified: all six off = the 7d15b30 complaint replays, ticket
   data included.
+  Follow-ups on c1750d3 (built 2026-12-18), default True, False = the c1750d3 behaviour:
+  the setting `NOT_SAFE_CLOSING_V2_ENABLED` (env, `app/config.py`), and the constants
+  `complaint_triage.SUICIDE_NO_WHAT_HAPPENED`, `complaint_triage.REFERENCE_LAST_ALL_PATHS`,
+  `complaint_triage.ONE_CASE_WHILE_OPEN` and `complaint_case.SAFETY_LABEL_REPLACES`.
+  Verified: all five off = the c1750d3 complaint replays (timestamps masked).
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2313,6 +2322,20 @@ Ordered by what will hurt first.
     `blocked_topics`. (g) The 12:43 UTC failure's own rows are gone, so its conversation could
     not be identified.
 
+63. **Complaint follow-ups on c1750d3 (2026-12-18): open items.** (a) PENDING THOMAS APPROVAL:
+    the P1 closing "When you are safe, please reply "safe" so we can continue helping you.", and
+    the shortened reference message "Your reference is …" (+ the 999 sentence) after P1/P2. (b)
+    CB-2026-0349 opened a second case because CB-2026-0348 no longer existed. Production holds
+    no 0347 or 0348, and no message on 3766 before 13:22 UTC, though both were there that
+    afternoon, so a Clear chat ran between the two tests. A deleted ticket is never joined, by
+    design. The "fails open" gap is closed anyway. (c) "Same employer" is read as "same
+    chat": a helper has one chat with us, and no complaint records her employer. (d) The P1
+    message keeps its reference (item 2's wording names it), so on the P1 path she sees it
+    twice: in the P1 message and in the reference message at the end. (e) The service_type
+    options for a non-safety complaint are in the 2026-12-18 follow-ups report (dispute_salary
+    kept, no change to the portal or the constraint). (f) The P2 path does not ask "what
+    happened" when triage ran out of questions (four asked, Q6 not reached), as before.
+
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
 arrives. Gathered here so they are asked in one conversation instead of rediscovered one
@@ -2769,6 +2792,19 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-18** - **Complaint follow-ups on c1750d3: the suicide path, the P1 closing, the
+  reference last on every path, one case while open, one safety label.** Rules in §5, switches
+  in §7, open items in §9.63, wording in prompt.md. Production read-only: CB-2026-0349 is on 3766
+  (P3 -> P2, ['dispute_salary', 'dispute_assault']). CB-2026-0348 and 0347 are gone, along
+  with every earlier message on that chat (a Clear chat). Verified: `selfcheck_golive` 612 ->
+  638 (`scenario_complaint_followups`; the four earlier complaint scenarios now run with these
+  five switches off, as of c1750d3, so every one of their checks still proves the off state).
+  Other suites unchanged. All five off = c1750d3's 14 complaint replays (timestamps masked).
+  Switches on: 34/34 general replays and 268 smoke states identical. Seven faults injected,
+  seven red; the open-case fault needed both locks removed. Live model (OpenRouter only, fake
+  DB): the P2 chat word for word, P1, and a second complaint with the open-ticket read empty,
+  all as intended. No production writes.
 
 - **2026-12-18** - **Helper complaints: one safety message per case, a send that timed out,
   the order after "safe", what happened on every path, a question while safety is open.**

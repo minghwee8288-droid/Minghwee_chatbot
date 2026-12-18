@@ -4109,3 +4109,37 @@ the records have no answer, she gets the reply she would get today.
 There is no wording change here. After a Whapi ReadTimeout the bot waits up to 10 s for
 Whapi's echo of the same text. If the echo comes, the message was delivered and nothing
 is resent. If it does not, the message is resent once. `typing_time` is capped at 5 s.
+
+### Follow-ups of 18 December (on c1750d3)
+
+**The P1 message's closing** (`NOT_SAFE_CLOSING_V2_ENABLED`, PENDING THOMAS APPROVAL). The rest
+of the template is unchanged:
+
+```
+When you are safe, please reply "safe" so we can continue helping you. Your reference is `CB-2026-0349`.
+```
+
+After it, "not safe" or a bare "no" gets only the short line, every time (it was the 999
+line or "added to your case … 995"):
+
+```
+Thank you, I've added this to your case `CB-2026-0349`. Please call 999 if you are in danger.
+```
+
+**The reference message, last on every path** (`REFERENCE_LAST_ALL_PATHS`). The P2 template
+and the P4 ticket go without their reference when her name is asked next. After P1 or P2,
+which already said a ticket was issued, her name gets (PENDING THOMAS APPROVAL):
+
+```
+Thank you, Gogo. I've added your name to your case.
+
+Your reference is `CB-2026-0349`. If you are in danger at any time, call 999.
+```
+
+On P4, the name question goes alone, and the ticket paragraph ("We have issued a ticket. The
+next available Family Care Consultant will reach out to you during the next working day. Your
+reference is …") follows her name. On P3 it is as before. If she skips her name, the
+reference goes on her next message.
+
+**The suicide path** (`SUICIDE_NO_WHAT_HAPPENED`): as before c1750d3. "I'm ok" gets the safe line
+with its reference and the name question, and no "what happened".

@@ -41,8 +41,13 @@ _TRIAGE_KEYS = (
 # 18 Dec 2026 (complaint_triage): when each safety template last went out, whether the
 # short "added to your case" line has, whether what happened was asked, and whether the
 # reference message is still to come.
-_LATER_TRIAGE_KEYS = ("safety_sent", "safety_added", "wh_step", "ref_due")
+_LATER_TRIAGE_KEYS = ("safety_sent", "safety_added", "wh_step", "ref_due", "ref_short")
 TABLE = "cb_complaint_cases"
+# 18 Dec 2026 follow-up: a complaint re-graded to a safety type (physical, sexual...)
+# is stored as dispute_assault in place of dispute_salary, not beside it (CB-2026-0349
+# showed both labels). False = dispute_assault is added beside it, as before.
+SAFETY_LABEL_REPLACES = True
+_OPEN = ("open", "in_progress")
 
 
 def service_for(complaint_type: str | None) -> str:
@@ -167,11 +172,55 @@ async def write_through(case: dict[str, Any], message: str, transcript: str = ""
             patch["workflow_status"] = "escalated"
         await db.update(ticket_service.TABLE, patch, id=ticket_id)
         service = service_for(case.get("complaint_type"))
-        if service not in (row.get("service_type") or []):
+        current = list(row.get("service_type") or [])
+        if (SAFETY_LABEL_REPLACES and service == "dispute_assault"
+                and "dispute_salary" in current):
+            relabelled: list[str] = []
+            for value in current:
+                value = "dispute_assault" if value == "dispute_salary" else value
+                if value not in relabelled:
+                    relabelled.append(value)
+            await db.update(ticket_service.TABLE, {"service_type": relabelled}, id=ticket_id)
+        elif service not in current:
             await ticket_service.add_service_type(ticket_id, service)
         await _mirror(case, None, transcript)
     except Exception:  # noqa: BLE001
         logger.exception("Could not update complaint ticket %s", ticket_id)
+
+
+async def open_ticket(conversation_id: Any) -> dict[str, Any] | None:
+    """The open complaint ticket on this conversation, newest first, or None."""
+    if conversation_id is None:
+        return None
+    try:
+        rows = await db.select_many(
+            ticket_service.TABLE,
+            "id, ticket_number, service_type, status, captured_info, created_at",
+            limit=50, conversation_id=conversation_id,
+        )
+    except Exception:  # noqa: BLE001 - nothing found is the old behaviour
+        logger.exception("Could not re-read complaint tickets on %s", conversation_id)
+        return None
+    open_rows = [r for r in rows or [] if r.get("status") in _OPEN
+                 and (r.get("captured_info") or {}).get("topic_key") == ticket_service.HELPER_COMPLAINT]
+    open_rows.sort(key=lambda r: str(r.get("created_at") or ""))
+    return open_rows[-1] if open_rows else None
+
+
+async def ticket_if_open(ticket_id: Any) -> dict[str, Any] | None:
+    """This complaint ticket, while it is still open."""
+    try:
+        row = await db.select_one(
+            ticket_service.TABLE,
+            "id, ticket_number, service_type, status, captured_info, created_at", id=ticket_id,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not re-read complaint ticket %s", ticket_id)
+        return None
+    if row and row.get("status") in _OPEN and (
+            (row.get("captured_info") or {}).get("topic_key") == ticket_service.HELPER_COMPLAINT):
+        return row
+    return None
 
 
 async def _mirror(case: dict[str, Any], conversation_id: Any, transcript: str) -> None:

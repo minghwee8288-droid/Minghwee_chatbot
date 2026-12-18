@@ -365,6 +365,21 @@ ASK_WHAT_HAPPENED = True
 #    A question the records answer is answered, then the safety question is asked again.
 ANSWER_WHILE_SAFETY_PENDING = True
 
+# Follow-ups on c1750d3 (18 Dec 2026), each False for the c1750d3 behaviour.
+# 1. After "I'm ok" to the suicide message: no "what happened" (as before c1750d3).
+SUICIDE_NO_WHAT_HAPPENED = True
+# 3. The reference message goes last on the P1, P2 and P4 paths too (P3 already did):
+#    the P2 template and the P4 ticket go without their reference, which follows her
+#    name or her next message; the P1 message keeps its reference (its closing names
+#    it) and the reference message still goes last. The suicide path is as before. The
+#    ticket is still raised at once.
+REFERENCE_LAST_ALL_PATHS = True
+# 4. While a complaint ticket is open on this chat, a new complaint joins it. The open
+#    case comes from blocked_topics, which the webhook reads fresh every turn and which
+#    is empty when that read fails ("fails open"): before a NEW case is opened, the
+#    open complaint ticket is read again, and the checkpoint's case is checked.
+ONE_CASE_WHILE_OPEN = True
+
 # The templates that tell her what to do to be safe.
 SAFETY_KINDS = {
     "P1", "P1_SUICIDE", "P2_GENERAL", "P2_SLEEP", "NOT_SAFE", "FOLLOW_NOT_SAFE",
@@ -374,6 +389,7 @@ SAFETY_KINDS = {
 _CARRIES_REFERENCE = {
     "P1", "P2_SLEEP", "P2_GENERAL", "P3", "FOLLOW_SAFE", "FOLLOW_NOT_SAFE", "FOLLOW_OTHER",
     "FOLLOW_BEST_TIME", "FOLLOW_SUICIDE_NOW", "P3_ADDED", "REF_CLOSE", "SAFETY_ADDED",
+    "NOT_SAFE_SHORT",
 }
 # With the reference still to come, these become the reference message. Anything else
 # (a safety template, a question, an answer) goes as it is.
@@ -507,6 +523,8 @@ def _ask_what_happened(case: dict[str, Any], kind: str) -> str:
 
 def _after_safe(case: dict[str, Any]) -> str:
     """What follows her saying she is safe."""
+    if SUICIDE_NO_WHAT_HAPPENED and case.get("complaint_type") == "self_harm":
+        return "FOLLOW_SAFE"  # the suicide path as before c1750d3
     if what_happened_due(case):
         return _ask_what_happened(case, "SAFE_ASK_WH")
     if (REFERENCE_LAST and ask_name_enabled() and not case.get("full_name")
@@ -766,6 +784,14 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
 
     # "safe" / "not safe" first: the model may well read "not safe" as a new P1.
     if not pending and high:
+        # After the P1 message, which already gave 999 and 995: "not safe" or a bare
+        # "no" is added to the case with the short line (settings.not_safe_closing_v2).
+        if (settings.not_safe_closing_v2_enabled and case.get("awaiting") == "safe_word"
+                and (_NOT_SAFE_WORD.search(message or "")
+                     or (_ONLY_A_REPLY.match(message or "") and _yes_no(message) == "no"))):
+            case["safe_status"] = "not_safe"
+            case["urgent"] = True
+            return case, "NOT_SAFE_SHORT"
         if _NOT_SAFE_WORD.search(message or ""):
             case["safe_status"] = "not_safe"
             case["awaiting"] = None
@@ -1102,6 +1128,18 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
         return {"complaint_step": step}
 
     p4_open = state.get("complaint_p4")
+    if ONE_CASE_WHILE_OPEN and a.level in {"P1", "P2", "P3"}:
+        held = await _case_still_open(state)
+        if held is not None:
+            # An open case the turn's read missed: this complaint joins it.
+            new_case, kind = advance(held, a, message)
+            note_name(new_case, message, state)
+            kind = _finish_kind(new_case, kind, message)
+            if kind == "SILENT":
+                return {"suppress_reply": True, "reply": "",
+                        "complaint_step": {"kind": None, "case": new_case, "message": message}}
+            return {"complaint_step": {"kind": kind or "P3_ADDED", "case": new_case,
+                                       "message": message, "assessment": asdict(a)}}
     if a.level in {"P1", "P2", "P3"}:
         new_case, kind = open_case(a)
         note_name(new_case, message, state)
@@ -1150,6 +1188,24 @@ def _finish_kind(case: dict[str, Any], kind: str | None, message: str) -> str | 
     if kind in _CARRIES_REFERENCE and case.get("ref_due"):
         case["ref_due"] = False
     return kind
+
+
+async def _case_still_open(state: ConversationState) -> dict[str, Any] | None:
+    """An open complaint ticket on this chat that blocked_topics did not show."""
+    from app.services import complaint_case
+
+    row = await complaint_case.open_ticket(state.get("conversation_id"))
+    if row is None:
+        held = state.get("complaint_case") or {}
+        if held.get("ticket_id"):
+            row = await complaint_case.ticket_if_open(held["ticket_id"])
+    if row is None:
+        return None
+    logger.warning(
+        "Conversation %s: open complaint %s was not in this turn's open tickets - joining it",
+        state.get("conversation_id"), row.get("ticket_number"),
+    )
+    return load_case({**state, "blocked_topics": {HELPER_COMPLAINT: row}})
 
 
 def _pending_text(case: dict[str, Any] | None) -> str | None:

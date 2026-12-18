@@ -98,10 +98,10 @@ def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
     if kind == "NAME_SAVED":
         thanks = templates.NAME_THANKS.format(name=case.get("full_name") or "")
         if case.get("ref_closing"):
-            return f"{thanks}\n\n{templates.reference_close(ref, high=high)}"
+            return f"{thanks}\n\n{templates.reference_close(ref, high=high, short=bool(case.get('ref_short')))}"
         return thanks
     # 18 Dec 2026 (complaint_triage.SAFETY_TEMPLATE_ONCE, REFERENCE_LAST, ASK_WHAT_HAPPENED).
-    if kind == "SAFETY_ADDED":
+    if kind in {"SAFETY_ADDED", "NOT_SAFE_SHORT"}:
         return templates.follow_up(templates.SAFETY_ADDED, ref)
     if kind == "P3_ASK":
         return templates.p3_first(case.get("complaint_type"), triage.rest_day_span(case))
@@ -114,12 +114,12 @@ def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
     if kind == "ASK_WH":
         return f"{templates.ASK_WH_LEAD} {templates.WHAT_HAPPENED}"
     if kind == "REF_CLOSE":
-        return templates.reference_close(ref, high=high)
+        return templates.reference_close(ref, high=high, short=bool(case.get('ref_short')))
     if kind == "WH_DONE":
         if case.get("ask_name_now"):
             return f"{templates.THANKS_FOR_TELLING} {templates.NAME_QUESTION}"
         if case.get("ref_closing"):
-            return f"{templates.THANKS_FOR_TELLING}\n\n{templates.reference_close(ref, high=high)}"
+            return f"{templates.THANKS_FOR_TELLING}\n\n{templates.reference_close(ref, high=high, short=bool(case.get('ref_short')))}"
         return templates.follow_up(templates.FOLLOW_OTHER if high else templates.P3_ADDED, ref)
     if kind == "QUESTION":
         return templates.question(
@@ -293,6 +293,15 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
     ask_name = triage.name_due(case, kind, step.get("previous_reply"))
     if ask_name:
         case["name_step"] = "asked"
+    # Follow-up on c1750d3 (triage.REFERENCE_LAST_ALL_PATHS): the P1 and P2 templates and
+    # the P4 ticket go without their reference, which follows her name or her next
+    # message. P2 and P4 only when her name is asked now; the suicide path as before.
+    # The P1 message keeps its reference (its closing names it), and the reference
+    # message still goes last, after her name.
+    hold_reference = triage.REFERENCE_LAST_ALL_PATHS and kind in {"P2_GENERAL", "P4_TICKET"} and ask_name
+    if hold_reference or (triage.REFERENCE_LAST_ALL_PATHS and kind == "P1"):
+        case["ref_due"] = True
+        case["ref_short"] = kind != "P4_TICKET"
     if kind == "WH_DONE":
         # The name question, or else the reference message, in this reply.
         case["ask_name_now"] = ask_name
@@ -322,8 +331,11 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         # A rights question on an open P3 case: answered from the records.
         answer = await _kb_answer(state)
         text = templates.p4(answer) if answer else _text_for("P3_ADDED", case, number)
+    elif hold_reference and kind == "P4_TICKET":
+        # Its ticket paragraph is the reference message, after her name.
+        text = templates.NAME_QUESTION
     else:
-        text = _text_for(kind, case, number)
+        text = _text_for(kind, case, None if hold_reference else number)
     for transient in ("ask_name_now", "ref_closing"):
         case.pop(transient, None)
     reply = await _in_her_language(text, case.get("language"))
@@ -333,7 +345,7 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         extra.append(await _in_her_language(
             templates.REFERENCE_ONLY.format(ref=number), case.get("language")
         ))
-    if ask_name and kind != "WH_DONE":
+    if ask_name and kind != "WH_DONE" and not (hold_reference and kind == "P4_TICKET"):
         # Its own message, after the safe line or the template, which stay as they are.
         extra.append(await _in_her_language(templates.NAME_QUESTION, case.get("language")))
 
@@ -342,7 +354,7 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         "reply": reply,
         "extra_replies": extra,
         "reply_must_send": kind in {"P1", "P1_SUICIDE", "FOLLOW_NOT_SAFE", "FOLLOW_SUICIDE_NOW", "NOT_SAFE",
-                                    "SAFETY_ADDED"},
+                                    "SAFETY_ADDED", "NOT_SAFE_SHORT"},
         "complaint_case": case,
         "complaint_p4": None,
         "ticket_id": ticket_id or case.get("ticket_id"),

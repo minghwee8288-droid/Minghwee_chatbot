@@ -239,8 +239,10 @@ REFERENCE_CLOSE = P4_TICKET
 REFERENCE_CLOSE_DANGER = " If you are in danger at any time, call 999."
 
 
-def reference_close(ref: str | None, *, high: bool) -> str:
-    text = follow_up(REFERENCE_CLOSE, ref)
+def reference_close(ref: str | None, *, high: bool, short: bool = False) -> str:
+    """The reference message. short: the template before it already said the ticket was
+    issued (P1, P2), so only the reference goes (REFERENCE_LAST_ALL_PATHS)."""
+    text = (REFERENCE_ONLY.format(ref=ref) if short and ref else follow_up(REFERENCE_CLOSE, ref))
     return text + (REFERENCE_CLOSE_DANGER if high else "")
 
 
@@ -280,10 +282,18 @@ def _ref_sentence(ref: str | None) -> str:
     return f" Your reference is {ref}." if ref else ""
 
 
+# 18 Dec 2026 follow-up (settings.not_safe_closing_v2_enabled). PENDING THOMAS APPROVAL.
+P1_CLOSING_V1 = 'Can you reply "safe" or "not safe"?'
+P1_CLOSING_V2 = 'When you are safe, please reply "safe" so we can continue helping you.'
+
+
 def p1_emergency(ref: str | None) -> str:
-    return P1_EMERGENCY.format(
+    text = P1_EMERGENCY.format(
         recruiter_clause=_recruiter_clause(), ref_sentence=_ref_sentence(ref)
     )
+    if settings.not_safe_closing_v2_enabled:
+        text = text.replace(P1_CLOSING_V1, P1_CLOSING_V2)
+    return text
 
 
 def p2_sleep(ref: str | None, duration: str | None) -> str:

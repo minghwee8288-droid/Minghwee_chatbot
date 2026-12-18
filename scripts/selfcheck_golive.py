@@ -1527,6 +1527,10 @@ class ComplaintWorld:
     async def select_one(self, table, columns="*", **filters):
         return next((r for r in self.rows if r["id"] == filters.get("id")), None)
 
+    async def select_many(self, table, columns="*", limit=100, **filters):
+        return [r for r in self.rows
+                if all(r.get(k, 77 if k == "conversation_id" else None) == v for k, v in filters.items())]
+
     async def update(self, table, payload, **filters):
         for r in self.rows:
             if r["id"] == filters.get("id"):
@@ -1553,6 +1557,7 @@ class ComplaintWorld:
             return dict(llm or {"speaker": "unknown", "level": "none"})
 
         db = SimpleNamespace(insert_numbered=self.insert_numbered, select_one=self.select_one,
+                             select_many=self.select_many,
                              update=self.update, execute=AsyncMock(), rpc=AsyncMock(return_value=None))
         payload = {
             "conversation_id": 77, "phone": CLIENT, "customer_name": "", "contact_type": self.contact,
@@ -4834,6 +4839,183 @@ async def scenario_complaint_dec18() -> None:
           and _ct_t.P3.startswith(_ct_t.P3_ASK_FIRST))
 
 
+async def scenario_complaint_followups() -> None:
+    """Follow-ups on c1750d3 (18 Dec 2026): the suicide path, the P1 closing, the
+    reference last on every path, one case while open, and the safety label."""
+    N = {"speaker": "helper", "level": "none"}
+    ASK = _ct_t.NAME_QUESTION
+    CLOSE2 = 'When you are safe, please reply "safe" so we can continue helping you.'
+
+    async def walk(turns, *, kb=None, world=None):
+        w = world or ComplaintWorld()
+        out = []
+        with contextlib.ExitStack() as stack:
+            if kb is not None:
+                stack.enter_context(patch.object(_ct_node, "_kb_answer", new=kb))
+            for text, llm in turns:
+                out.append(await w.turn(text, llm))
+        return w, out
+
+    def every(result, reply):
+        return [reply, *(result.get("extra_replies") or [])]
+
+    def ref_of(w):
+        return f"`{w.ticket()['ticket_number']}`"
+
+    for name in ("SUICIDE_NO_WHAT_HAPPENED", "REFERENCE_LAST_ALL_PATHS", "ONE_CASE_WHILE_OPEN"):
+        check(f"follow-ups: {name} defaults to true", getattr(_ct, name) is True)
+    from app.config import Settings
+    check("follow-ups: NOT_SAFE_CLOSING_V2_ENABLED and SAFETY_LABEL_REPLACES default to true",
+          Settings.model_fields["not_safe_closing_v2_enabled"].default is True
+          and _ct_cc.SAFETY_LABEL_REPLACES is True)
+
+    # 1. The suicide path: "I'm ok" -> no "what happened" (the safe line and the name).
+    w, out = await walk([("i want to die", _h("P1", "self_harm")), ("I'm ok", N), ("Rina", N)])
+    check("follow-ups 1: suicide -> 'I'm ok' -> the safe line with its reference and the name "
+          "question, no 'what happened'",
+          out[1][1].startswith("I'm glad you're safe right now. Your reference is")
+          and ASK in (out[1][0].get("extra_replies") or [])
+          and not any(_ct_t.WHAT_HAPPENED in t for r, x in out for t in every(r, x)))
+    with patch.object(_ct, "SUICIDE_NO_WHAT_HAPPENED", False):
+        w, out = await walk([("i want to die", _h("P1", "self_harm")), ("I'm ok", N)])
+    check("follow-ups 1: switch off -> 'what happened' asked, as in c1750d3",
+          _ct_t.WHAT_HAPPENED in out[1][1])
+
+    # 2. The P1 closing.
+    beat = ("my ma'am beat me just now, I'm bleeding", _h("P1", "physical"))
+    w, out = await walk([beat, ("no", N), ("not safe", N)])
+    status_before_safe = w.ticket()["captured_info"]["complaint"]["safe_status"]
+    _r, safe_reply = await w.turn("safe", N)
+    out.append((_r, safe_reply))
+    p1 = out[0][1]
+    check("follow-ups 2: the P1 message closes 'When you are safe, please reply \"safe\" so we can "
+          "continue helping you. Your reference is ...', the rest word for word",
+          p1.endswith(f"{CLOSE2} Your reference is {ref_of(w)}.")
+          and 'Can you reply "safe" or "not safe"?' not in p1
+          and p1.replace(CLOSE2, 'Can you reply "safe" or "not safe"?')
+          == _ct_t.P1_EMERGENCY.format(recruiter_clause=_ct_t._recruiter_clause(),
+                                       ref_sentence=f" Your reference is {ref_of(w)}."))
+    short = f"Thank you, I've added this to your case {ref_of(w)}. Please call 999 if you are in danger."
+    check("follow-ups 2: 'no', then 'not safe' -> only the short 'added to your case ... call 999' "
+          "line, each time, never the full template; the ticket urgent",
+          out[1][1] == short and out[2][1] == short and out[1][0].get("reply_must_send")
+          and w.ticket()["workflow_status"] == "escalated"
+          and status_before_safe == "not_safe"
+          and sum(t.startswith("I'm very sorry this is happening.") for r, x in out for t in every(r, x)) == 1)
+    check("follow-ups 2: 'safe' still continues the flow",
+          out[3][1].startswith("I'm glad you're safe right now.") and _ct_t.WHAT_HAPPENED in out[3][1])
+    with patch.object(settings, "not_safe_closing_v2_enabled", False):
+        w, out = await walk([beat, ("not safe", N)])
+    check("follow-ups 2: switch off -> 'Can you reply \"safe\" or \"not safe\"?' and the 999 line, as before",
+          'Can you reply "safe" or "not safe"?' in out[0][1]
+          and out[1][1].startswith("Please call the police on 999 now."))
+
+    # 3. The live P2 chat, word for word: ... -> name -> the reference last.
+    live = [("My employer scolded me", _h("P3", "verbal")), ("yes", N),
+            ("she hit me hard", _h("P2", "physical")), ("no not hurt", N), ("yes its safe", N),
+            ("no", N), ("gogo", N)]
+    w, out = await walk(live)
+    ref = ref_of(w)
+    p2 = out[5][1]
+    check("follow-ups 3: the P2 chat -> 'This sounds serious ...' WITHOUT the reference, then the "
+          "name question",
+          p2.startswith("Thank you for telling us. This sounds serious") and ref not in p2
+          and "Your reference is" not in p2 and ASK in (out[5][0].get("extra_replies") or []))
+    check("follow-ups 3: 'gogo' -> thanks, then the reference last",
+          out[6][1] == f"Thank you, Gogo. I've added your name to your case.\n\nYour reference is "
+                       f"{ref}. If you are in danger at any time, call 999.")
+    check("follow-ups 3: the reference appears exactly once in the whole chat, at the end",
+          [i for i, (r, x) in enumerate(out) if any(ref in t for t in every(r, x))] == [6])
+    w2, out2 = await walk(live[:6] + [("skip", N), ("ok", N)])
+    check("follow-ups 3: she skips her name -> the reference on that reply",
+          f"Your reference is {ref_of(w2)}." in out2[6][1])
+    # P1
+    w, out = await walk([beat, ("safe", N), ("she hit me with a stick in the kitchen", N), ("Siti", N)])
+    check("follow-ups 3: P1 -> the P1 message (its own reference) -> safe -> what happened -> name -> "
+          "the reference last",
+          _ct_t.WHAT_HAPPENED in out[1][1] and ASK in out[2][1]
+          and out[3][1].endswith(f"Your reference is {ref_of(w)}. If you are in danger at any time, call 999."))
+    # P3
+    w, out = await walk([("My employer scolded me", _h("P3", "verbal")), ("safe", N),
+                         ("she shouted at me", N), ("Siti", N)])
+    check("follow-ups 3: P3 -> what happened -> name -> 'We have issued a ticket ... reference' last",
+          ref_of(w) not in out[1][1] and ASK in out[2][1]
+          and out[3][1].endswith(f"We have issued a ticket. The next available Family Care Consultant "
+                                 f"will reach out to you during the next working day. Your reference is {ref_of(w)}."))
+    # P4
+    async def kb(state):
+        return "Your employer should not keep your passport without your agreement."
+    w, out = await walk([("Can my employer keep my passport?", _h("P4", "general")),
+                         ("yes i am still worried", N), ("Lina", N)], kb=kb)
+    check("follow-ups 3: P4 -> the KB answer -> worried -> the name question alone (ticket raised) -> "
+          "'Lina' -> thanks, then 'We have issued a ticket ... reference' last",
+          len(w.rows) == 1 and out[1][1] == ASK and not out[1][0].get("extra_replies")
+          and out[2][1] == f"Thank you, Lina. I've added your name to your case.\n\n"
+                           f"We have issued a ticket. The next available Family Care Consultant will reach "
+                           f"out to you during the next working day. Your reference is {ref_of(w)}.")
+    with patch.object(_ct, "REFERENCE_LAST_ALL_PATHS", False):
+        w, out = await walk(live)
+    check("follow-ups 3: switch off -> the P2 template with its reference before the name, as in c1750d3",
+          ref_of(w) in out[5][1] and out[6][1] == "Thank you, Gogo. I've added your name to your case.")
+
+    # 4. One case while open.
+    first = ("she hit me", _h("P2", "physical"))
+    w, out = await walk([("My employer scolded me", _h("P3", "verbal")), ("yes", N)])
+    w.open_topics = lambda: {}  # this turn's read of open tickets came back empty
+    _r, again = await w.turn("she slapped me again today", _h("P2", "physical"))
+    t = w.ticket()
+    check("follow-ups 4: a second complaint while the case is open, the open-ticket read empty -> "
+          "joins the same case: one ticket, re-graded P3 -> P2, history kept",
+          len(w.rows) == 1 and t["complaint_level"] == "P2"
+          and [h["level"] for h in t["captured_info"]["complaint"]["level_history"]] == ["P3", "P2"]
+          and "she slapped me again today" in str(t["captured_info"]["follow_ups"]))
+    w, out = await walk([first, ("yes", N), ("no", N), ("yes", N), ("no", N),
+                         ("she also took my phone", _h("P2", "confinement"))])
+    check("follow-ups 4: with the open ticket in view, a new complaint joins it (one ticket)",
+          len(w.rows) == 1)
+    with patch.object(_ct, "ONE_CASE_WHILE_OPEN", False):
+        w, out = await walk([("My employer scolded me", _h("P3", "verbal")), ("yes", N)])
+        w.open_topics = lambda: {}
+        await w.turn("she slapped me again today", _h("P2", "physical"))
+    check("follow-ups 4: switch off -> a second ticket, as before", len(w.rows) == 2)
+    w, out = await walk([("My employer scolded me", _h("P3", "verbal"))])
+    w.rows[-1]["status"] = "resolved"
+    await w.turn("she hit me", _h("P2", "physical"))
+    check("follow-ups 4: a resolved case is not joined: a new one opens", len(w.rows) == 2)
+
+    # 5. The safety label replaces the general one.
+    w, out = await walk(live[:4])
+    check("follow-ups 5: P3 verbal re-graded to P2 physical -> only dispute_assault stored",
+          w.ticket()["service_type"] == ["dispute_assault"])
+    with patch.object(_ct_cc, "SAFETY_LABEL_REPLACES", False):
+        w, out = await walk(live[:4])
+    check("follow-ups 5: switch off -> both labels, as before",
+          w.ticket()["service_type"] == ["dispute_salary", "dispute_assault"])
+    w, out = await walk([("salary not paid for 2 months", _h("P3", "salary")), ("yes", N)])
+    check("follow-ups 5: a complaint that stays non-safety keeps dispute_salary",
+          w.ticket()["service_type"] == ["dispute_salary"])
+    check("follow-ups: the new closing passes the FORBIDDEN rules", not _ct_t.FORBIDDEN.search(CLOSE2))
+
+
+@contextlib.contextmanager
+def _followups_off():
+    """The follow-ups on c1750d3 switched off: these scenarios describe c1750d3."""
+    with patch.object(_ct, "SUICIDE_NO_WHAT_HAPPENED", False), \
+            patch.object(_ct, "REFERENCE_LAST_ALL_PATHS", False), \
+            patch.object(_ct, "ONE_CASE_WHILE_OPEN", False), \
+            patch.object(_ct_cc, "SAFETY_LABEL_REPLACES", False), \
+            patch.object(settings, "not_safe_closing_v2_enabled", False):
+        yield
+
+
+def _as_of_c1750d3(scenario):
+    async def run():
+        with _followups_off():
+            await scenario()
+    run.__name__ = scenario.__name__
+    return run
+
+
 async def main() -> int:
     for scenario in (scenario_defaults, scenario_receipt_chat_kind, scenario_ticket_closed,scenario_staff_then_okay, scenario_internal_number, scenario_quoted_reply,
                      scenario_ticket_picked_up, scenario_stale_intake, scenario_helper_rights,
@@ -4844,12 +5026,12 @@ async def main() -> int:
                      scenario_crisis_reply,
                      scenario_crisis_keywords,
                      scenario_home_leave_2nov,
-                     scenario_complaint_triage,
-                     scenario_complaint_warm, scenario_complaint_name,
+                     _as_of_c1750d3(scenario_complaint_triage),
+                     _as_of_c1750d3(scenario_complaint_warm), _as_of_c1750d3(scenario_complaint_name),
                      scenario_complaint_webhook,
                      scenario_call_context, scenario_dec2026, scenario_confirm,
                      scenario_send_back_format, scenario_live_3766,
-                     scenario_complaint_dec18):
+                     _as_of_c1750d3(scenario_complaint_dec18), scenario_complaint_followups):
         try:
             await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name

@@ -329,6 +329,11 @@ class Settings(BaseSettings):
     # Ask a helper's name once in the complaint flow, only after safety (19 Nov 2026).
     # False = the flow as before: no name question, no name on the ticket.
     complaint_ask_name_enabled: bool = True
+    # 18 Dec 2026 follow-up: the P1 message closes with "When you are safe, please reply
+    # "safe" so we can continue helping you." (PENDING THOMAS APPROVAL), and a "not safe"
+    # or "no" after it gets only the short "added to your case ... call 999" line.
+    # False = 'Can you reply "safe" or "not safe"?' and the replies as before.
+    not_safe_closing_v2_enabled: bool = True
     # The recruiter's number in the complaint messages. Unset = the clause naming
     # it is dropped. Only ever from here: no number is written in code.
     fcc_contact_number: str = ""
