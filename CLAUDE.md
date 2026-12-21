@@ -817,6 +817,7 @@ because the lead is opened early and the ticket is created much later.
 | A question while "safe / not safe" is open is answered | `complaint_triage.asks_a_question` -> `SAFETY_KB` in `nodes/complaint_triage` (`ANSWER_WHILE_SAFETY_PENDING`) | 18 Dec, 3766: "Can my employer keep my passport?" got only "added to your case". Now a question the records answer gets the P4 short answer, then "Are you safe right now? Please reply \"safe\" or \"not safe\"". The same case, no new ticket, and safety is still awaited. With no answer in the records, she gets today's reply. |
 | The P1 message asks only for "safe", and a "not safe" after it gets the short line | `complaint_templates.p1_emergency` + `complaint_triage` `NOT_SAFE_SHORT` (`NOT_SAFE_CLOSING_V2_ENABLED`, a setting) | The closing is now "When you are safe, please reply "safe" so we can continue helping you. Your reference is CB-…." and the rest of the template is word for word. "safe" continues the flow as before. "not safe" or a bare "no" after it is added to the case and gets the short "added to your case … call 999" line each time (the case marked urgent), never the full template again. |
 | The reference message goes last on every path except suicide | `nodes/complaint_triage` `hold_reference` + `ref_short` (`REFERENCE_LAST_ALL_PATHS`), `SUICIDE_NO_WHAT_HAPPENED` | Live (CB-2026-0349, P2 physical): "This sounds serious … Your reference is" went before the name question. The P2 template and the P4 ticket now go without their reference when her name is asked next. Her name (or her next message, if she skips it) gets the reference: "Your reference is …" after P1/P2, which already said a ticket was issued, or the full ticket paragraph on P3/P4. The P1 message keeps its own reference (its closing names it), and on a case whose P1 message went out nothing after it carries the number: her name gets only the thank-you line, later replies say "your case" (`P1_REFERENCE_ONCE`, decided 18 Dec 2026). The suicide path is as before c1750d3: no "what happened", and its reference as before. The ticket is still raised on her first message. |
+| While "safe" is awaited after a P1 message, her name and her questions are answered, and no line goes twice in a row | `complaint_triage.pending_safe_step` + `nodes/complaint_triage` (`PENDING_QUESTION`, `PENDING_REPEAT`) (`P1_PENDING_REPLIES_V2`) | Live test of b6702f5 (21 Dec, CB-2026-0354): "You didn't ask my name" and "Do you know my name already?" + "do you" each got "Thank you, we have added this to your case... call 999" word for word. Now: raising her name gets "I don't have your name yet. May I know your name? When you are safe, please reply "safe"."; a name is saved with "Thank you, <Name>. I've added your name to your case." + the safe line; a direct question gets a short honest answer (records, or one of three fixed lines) + the safe line, never the canned line alone; the same line twice in a row becomes "We're here. When you are safe, please reply "safe". If you are in danger, call 999.". Handled before the model's re-grade and without absorbing its re-read (on the real model it graded these P1 again, which sent nothing, and marked her account given, which skipped "what happened"); when it graded a question P1 the 999 line is added and the case marked urgent. A P1 keyword in her own words still goes to P1. The reference still appears once. |
 | One complaint case per chat while it is open | `complaint_triage._case_still_open` -> `complaint_case.open_ticket` / `ticket_if_open` (`ONE_CASE_WHILE_OPEN`) | Cases are matched by the open `helper_complaint` ticket on this conversation, read fresh each turn into `blocked_topics`. That read "fails open" (an error returns nothing), so a new complaint could open a second ticket. Before a new case is opened, the open ticket is now read again, and the ticket on the checkpoint's case is re-checked. If either is open, the complaint joins it: re-graded if more serious, level history kept. A resolved or deleted ticket is never joined. |
 | A complaint re-graded to a safety type is stored as dispute_assault only | `complaint_case.write_through` (`SAFETY_LABEL_REPLACES`) | CB-2026-0349 (P3 verbal -> P2 physical) showed "Salary Dispute" and "Safety Report" together. dispute_salary is now replaced, not added beside. A complaint that stays non-safety keeps dispute_salary. |
 
@@ -1262,6 +1263,9 @@ Easy to get wrong:
   Verified: all five off = the c1750d3 complaint replays (timestamps masked).
   The P1 decision of 18 Dec, default True, False = the d1a8458 behaviour:
   `complaint_triage.P1_REFERENCE_ONCE` (the reference only in the P1 message).
+  The live test of b6702f5 (21 Dec), default True, False = the b6702f5 behaviour:
+  `complaint_triage.P1_PENDING_REPLIES_V2` (her name, her questions and a repeat while the
+  P1 message's "safe" is awaited).
   2026-11-05, `False` for the wording Thomas approved on 2 Nov:
   `complaint_templates.WARM_P1_WORDING`.
   2026-11-04, `False` for the earlier behaviour:
@@ -2339,6 +2343,20 @@ Ordered by what will hurt first.
     kept, no change to the portal or the constraint). (f) The P2 path does not ask "what
     happened" when triage ran out of questions (four asked, Q6 not reached), as before.
 
+64. **While "safe" is awaited after a P1 message (2026-12-21): open items.** (a) PENDING
+    THOMAS APPROVAL: every new line (prompt.md, last section). (b) Item 1 and item 3 of the
+    brief meet: the same name question twice in a row gets "We're here..." the second time,
+    and the name line again after that, so the two alternate. (c) After the P1 message, a
+    second "not safe" now gets "We're here..." where it got the short "added" line again.
+    (d) A records answer while "safe" is awaited is now followed by the "safe" line, not
+    "Are you safe right now? Please reply "safe" or "not safe"". (e) A question the model
+    reads as a new P1 but with no P1 keyword in her own words ("she has a knife, what do I
+    do?") gets the honest answer, the "safe" line and the 999 line, and the case is marked
+    urgent; it does not go back to the P1 path. A P1 keyword in her own words still does.
+    (f) The honest answers are three fixed lines (who Claire is, when the consultant will
+    reach out, "not able to answer that here"); anything else asked is not answered in
+    substance.
+
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
 arrives. Gathered here so they are asked in one conversation instead of rediscovered one
@@ -2795,6 +2813,28 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-21** - **While "safe" is awaited after a P1 message: her name, her questions, no
+  repeats** (`P1_PENDING_REPLIES_V2`). Live test of b6702f5 (CB-2026-0354): "You didn't ask
+  my name" (no "?", no question word) got the standing FOLLOW_OTHER line, and "Do you know my
+  name already?" + "do you" went to SAFETY_KB, found no records answer and fell back to the
+  same text under another kind, so the repeat rule (which compares kinds) let it through word
+  for word. Rule in section 5, open items in 9.64, wording in prompt.md (PENDING THOMAS
+  APPROVAL). The live-model check found two more things the stubs could not. The model
+  re-reads the P1 report and grades her questions P1 again, which the 10-minute rule then
+  answered with the short line or nothing ("what should I do now?" got no reply), so the
+  pending replies now come before the re-grade. And absorbing that re-read marked her account
+  as given, so "safe" skipped "what happened", so nothing is absorbed on those turns. Verified:
+  `selfcheck_golive` 643 -> 664 lines (the chat word for word as one batch and as two turns,
+  a name given and asked, "safe" afterwards, honest answers, a repeat, the model re-grading P1,
+  a P1 keyword still going to P1, the switch off); other suites unchanged. Switch off = the
+  b6702f5 complaint walks (15, timestamps masked); on, only the three intended walks differ.
+  34 replays and 268 smoke states identical. Live model (OpenRouter only, fake DB): the chat
+  and two variants as intended, and the walk on to "Siti" matches b6702f5's. Fault injection:
+  six faults, five red (the handler off, the repeat rule, the safe line after an answer, the
+  early catch, the 999 line). The sixth, "the name not saved", stayed green: `note_name`
+  already saves a volunteered name right after the step, so the step's own save was a
+  duplicate and was removed.
 
 - **2026-12-18** - **P1 path: the reference once, in the P1 message** (`P1_REFERENCE_ONCE`).
   Decision on the conflict in section 9.63(d): no reference message after a P1 message; her

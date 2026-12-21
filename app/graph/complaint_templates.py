@@ -217,6 +217,17 @@ P4_TICKET = (
 SAFETY_ADDED = (
     "Thank you, I've added this to your case {ref}. Please call 999 if you are in danger."
 )
+# Live test of b6702f5 (complaint_triage.P1_PENDING_REPLIES_V2), PENDING THOMAS
+# APPROVAL: what she is told while the P1 message's "safe" is still awaited.
+SAFE_PENDING_LINE = 'When you are safe, please reply "safe".'
+NAME_NOT_YET = "I don't have your name yet. May I know your name? " + SAFE_PENDING_LINE
+NAME_HELD = "I have your name as {name}. " + SAFE_PENDING_LINE
+PENDING_REPEAT = "We're here. " + SAFE_PENDING_LINE + " If you are in danger, call 999."
+# Short honest answers to a direct question the records do not answer.
+ANSWER_WHO = "I'm Claire, Ming Hwee's AI assistant."
+ANSWER_WHEN = "A Family Care Consultant will reach out to you during the next working day."
+ANSWER_NONE = "I'm not able to answer that here, but a Family Care Consultant will follow up on your case."
+
 # Her question while "safe" / "not safe" is still open (ANSWER_WHILE_SAFETY_PENDING),
 # after a short answer from the records.
 SAFETY_REASK = 'Are you safe right now? Please reply "safe" or "not safe".'

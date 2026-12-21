@@ -386,6 +386,39 @@ ONE_CASE_WHILE_OPEN = True
 P1_REFERENCE_ONCE = True
 
 
+# Live test of b6702f5 (18 Dec 2026), False = the b6702f5 behaviour: while the P1
+# message's "safe" is still awaited, her raising her own name is answered (and a name she
+# gives is saved), a direct question gets a short honest answer with the "safe" line, and
+# the same line never goes twice in a row (the node decides the wording).
+P1_PENDING_REPLIES_V2 = True
+
+_ABOUT_HER_NAME = re.compile(
+    r"\bmy\s+name\b|\b(?:know|have|got|ask(?:ed)?)\b.{0,20}\bname\b|\bwho\s+am\s+i\b"
+    r"|\bnama\s+saya\b|\bpangalan\s+ko\b",
+    re.IGNORECASE,
+)
+# A two- or three-word fragment straight after our name line ("do you", "you know?").
+_NAME_FRAGMENT = re.compile(r"^\W*(?:do|did|don'?t|you|u|know|have|really|so)\b[\w\s?']{0,20}$", re.IGNORECASE)
+
+
+def pending_safe_step(case: dict[str, Any], message: str, a: "Assessment") -> str | None:
+    """While "safe" is awaited after the P1 message: her name, or her question."""
+    if not (P1_PENDING_REPLIES_V2 and case.get("awaiting") == "safe_word"):
+        return None
+    if volunteered_name(message) and ask_name_enabled():
+        return "PENDING_NAME_SAVED"  # saved by note_name, right after this step
+    text = message or ""
+    if _ABOUT_HER_NAME.search(text) or (
+        case.get("last_reply") == "PENDING_NAME_ASK" and _NAME_FRAGMENT.match(text.strip())
+    ):
+        if ask_name_enabled() and not case.get("full_name"):
+            case["name_step"] = "asked"  # her next reply, if a name, is saved
+        return "PENDING_NAME_ASK"
+    if asks_a_question(message, a):
+        return "PENDING_QUESTION"
+    return None
+
+
 def reference_shown_in_safety(case: dict[str, Any] | None) -> bool:
     return bool(P1_REFERENCE_ONCE and case and case.get("ref_in_safety"))
 
@@ -837,6 +870,21 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
     if waiting_for_time and (is_bare_ack(message) or not (_GIVES_TIME.search(message or "") or a.best_time)):
         a = replace(a, best_time=None)
 
+    # Her name or a question while "safe" is awaited is answered as such, before the
+    # model's re-grade: it re-reads the P1 report in the history and calls "are you a
+    # real person?" P1 again, which the 10-minute rule then answers with the short
+    # line or nothing (live-model check of P1_PENDING_REPLIES_V2). Nor is anything from
+    # that re-read absorbed: it marked her account as given, so "what happened" was
+    # never asked after "safe". A P1 sign in her own words still goes to P1.
+    if (P1_PENDING_REPLIES_V2 and not pending and case.get("awaiting") == "safe_word"
+            and keyword_floor(message)[0] != "P1"):
+        pending_kind = pending_safe_step(case, message, a)
+        if pending_kind:
+            if pending_kind == "PENDING_QUESTION" and a.level == "P1":
+                case["urgent"] = True
+                case["pending_danger"] = True
+            return case, pending_kind
+
     previous = case.get("level")
     _absorb(case, a)
 
@@ -906,6 +954,11 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
             return case, "FOLLOW_NOT_SAFE"
         case["safe_status"] = "safe"
         return case, _after_safe(case)
+
+    # Live test of b6702f5: her name, or a direct question, while "safe" is awaited.
+    pending_kind = pending_safe_step(case, message, a)
+    if pending_kind:
+        return case, pending_kind
 
     # A question of hers while "safe" / "not safe" is still open: answered from the
     # records if they can, then the safety question again (the node decides).
@@ -1114,7 +1167,10 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
                 saved["ref_due"] = False  # the reference message goes with the thanks
                 saved["ref_closing"] = True
             return {"complaint_step": {"kind": "NAME_SAVED", "message": message, "case": saved}}
-        case = {**case, "name_step": "declined"}
+        # Asked while "safe" was awaited (P1_PENDING_REPLIES_V2) and not answered with a
+        # name: asked again after safety, as usual, rather than counted as declined.
+        pending_ask = P1_PENDING_REPLIES_V2 and case.get("last_reply") == "PENDING_NAME_ASK"
+        case = {**case, "name_step": None if pending_ask else "declined"}
 
     a = await assess(message, state.get("history_text") or "", _pending_text(case))
     # Never read from the model alone: it called "can I have my phone" no complaint.

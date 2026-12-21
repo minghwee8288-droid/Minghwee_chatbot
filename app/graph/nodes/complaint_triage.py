@@ -62,6 +62,30 @@ _ABOUT_SOMEONE_ELSE = re.compile(
 _AS_AN_AI = re.compile(r"\bas\s+an\s+ai\b", re.IGNORECASE)
 
 
+def _safe_pending(case: dict[str, Any]) -> bool:
+    return bool(triage.P1_PENDING_REPLIES_V2 and case.get("awaiting") == "safe_word")
+
+
+_WHO_ARE_YOU = re.compile(
+    r"\b(?:who\s+are\s+you|are\s+you\s+(?:a\s+)?(?:bot|robot|real|human|person|ai|machine)|"
+    r"(?:is\s+this|am\s+i\s+talking\s+to)\s+(?:a\s+)?(?:bot|robot|human|real|person|ai))\b",
+    re.IGNORECASE,
+)
+_WHEN_CONTACT = re.compile(
+    r"\b(?:when|will|is|are)\b.{0,40}\b(?:call|contact|reach|help|come|talk|reply|message)\b",
+    re.IGNORECASE,
+)
+
+
+def honest_answer(message: str) -> str | None:
+    """A short honest answer to a direct question the records do not cover."""
+    if _WHO_ARE_YOU.search(message or ""):
+        return templates.ANSWER_WHO
+    if _WHEN_CONTACT.search(message or ""):
+        return templates.ANSWER_WHEN
+    return None
+
+
 def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
     asked = case.get("asked") or []
     if kind == "P1":
@@ -95,6 +119,13 @@ def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
     if kind == "P4_TICKET":
         return templates.follow_up(templates.P4_TICKET, ref)
     high = case.get("level") in {"P1", "P2"}
+    if kind in {"NAME_SAVED", "PENDING_NAME_SAVED"} and _safe_pending(case):
+        thanks = templates.NAME_THANKS.format(name=case.get("full_name") or "")
+        return f"{thanks} {templates.SAFE_PENDING_LINE}"
+    if kind == "PENDING_NAME_ASK":
+        if case.get("full_name"):
+            return templates.NAME_HELD.format(name=case["full_name"])
+        return templates.NAME_NOT_YET
     if kind == "NAME_SAVED":
         thanks = templates.NAME_THANKS.format(name=case.get("full_name") or "")
         if case.get("ref_closing"):
@@ -328,7 +359,15 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
 
     # Decision of 18 Dec 2026: after a P1 message, no reply carries the number again.
     later_ref = None if (triage.reference_shown_in_safety(case) and kind != "P1") else number
-    if kind == "SAFETY_KB":
+    if kind == "PENDING_QUESTION":
+        # A direct question while "safe" is awaited: the records, else a short honest
+        # answer; the "safe" line always follows (P1_PENDING_REPLIES_V2).
+        answer = honest_answer(message) or await _kb_answer(state) or templates.ANSWER_NONE
+        text = f"{answer} {templates.SAFE_PENDING_LINE}"
+        if case.get("pending_danger"):
+            # The model read it as a new P1: the 999 line goes with the answer.
+            text += " If you are in danger, call 999."
+    elif kind == "SAFETY_KB":
         # Her question while "safe" / "not safe" is open: the records, then the safety
         # question again. No answer in the records: the follow-up as before.
         answer = await _kb_answer(state)
@@ -343,8 +382,16 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         text = templates.NAME_QUESTION
     else:
         text = _text_for(kind, case, None if hold_reference else later_ref)
-    for transient in ("ask_name_now", "ref_closing"):
+    for transient in ("ask_name_now", "ref_closing", "pending_danger"):
         case.pop(transient, None)
+    if triage.P1_PENDING_REPLIES_V2:
+        # Never the identical line twice in a row while "safe" is awaited: the second
+        # time, "We're here." (the checkpoint's case holds the last line sent).
+        before = (state.get("complaint_case") or {}).get("last_text")
+        if (text and text == before and _safe_pending(case)
+                and kind not in {"P1", "P1_SUICIDE"}):
+            text = templates.PENDING_REPEAT
+        case["last_text"] = text
     reply = await _in_her_language(text, case.get("language"))
 
     extra: list[str] = []

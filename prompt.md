@@ -4149,3 +4149,27 @@ short line after "no" / "not safe" reads "Thank you, I've added this to your cas
 
 **The suicide path** (`SUICIDE_NO_WHAT_HAPPENED`): as before c1750d3. "I'm ok" gets the safe line
 with its reference and the name question, and no "what happened".
+
+**While "safe" is awaited after the P1 message** (`P1_PENDING_REPLIES_V2`, PENDING THOMAS
+APPROVAL, every line below). From `app/graph/complaint_templates.py`.
+
+She raises her name (asks whether we know it, says we did not ask):
+"I don't have your name yet. May I know your name? When you are safe, please reply "safe"."
+If her name is already on the case: "I have your name as <Name>. When you are safe, please
+reply "safe"."
+
+She gives her name: "Thank you, <Name>. I've added your name to your case. When you are safe,
+please reply "safe"."
+
+She asks something else: a short answer, then "When you are safe, please reply "safe"." The
+answer is from our records if they hold one, else one of:
+- "I'm Claire, Ming Hwee's AI assistant." (who or what she is talking to)
+- "A Family Care Consultant will reach out to you during the next working day." (when we will
+  contact her)
+- "I'm not able to answer that here, but a Family Care Consultant will follow up on your case."
+If the model read her question as a new P1, "If you are in danger, call 999." is added.
+
+The same line twice in a row: the second time is "We're here. When you are safe, please reply
+"safe". If you are in danger, call 999."
+
+The reference is still only in the P1 message.

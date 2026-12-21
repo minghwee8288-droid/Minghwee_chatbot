@@ -4884,7 +4884,8 @@ async def scenario_complaint_followups() -> None:
 
     # 2. The P1 closing.
     beat = ("my ma'am beat me just now, I'm bleeding", _h("P1", "physical"))
-    w, out = await walk([beat, ("no", N), ("not safe", N)])
+    with patch.object(_ct, "P1_PENDING_REPLIES_V2", False):  # the d1a8458 behaviour here
+        w, out = await walk([beat, ("no", N), ("not safe", N)])
     status_before_safe = w.ticket()["captured_info"]["complaint"]["safe_status"]
     _r, safe_reply = await w.turn("safe", N)
     out.append((_r, safe_reply))
@@ -4905,6 +4906,10 @@ async def scenario_complaint_followups() -> None:
           and w.ticket()["workflow_status"] == "escalated"
           and status_before_safe == "not_safe"
           and sum(t.startswith("I'm very sorry this is happening.") for r, x in out for t in every(r, x)) == 1)
+    w2, out2 = await walk([beat, ("no", N), ("not safe", N)])
+    check("follow-ups 2 (b6702f5 live test): 'no', then 'not safe' -> the short line, then not the "
+          "same line again but \"We're here. ... call 999.\"",
+          out2[1][1] == short and out2[2][1] == _ct_t.PENDING_REPEAT)
     check("follow-ups 2: 'safe' still continues the flow",
           out[3][1].startswith("I'm glad you're safe right now.") and _ct_t.WHAT_HAPPENED in out[3][1])
     with patch.object(settings, "not_safe_closing_v2_enabled", False):
@@ -5026,6 +5031,117 @@ async def scenario_complaint_followups() -> None:
     check("follow-ups: the new closing passes the FORBIDDEN rules", not _ct_t.FORBIDDEN.search(CLOSE2))
 
 
+async def scenario_p1_pending() -> None:
+    """Live test of b6702f5 (18 Dec 2026): what she is told while the P1 message's "safe"
+    is still awaited (P1_PENDING_REPLIES_V2)."""
+    N = {"speaker": "helper", "level": "none"}
+    T = _ct_t
+    SAFE = 'When you are safe, please reply "safe".'
+    NOT_YET = "I don't have your name yet. May I know your name? " + SAFE
+    REPEAT = "We're here. " + SAFE + " If you are in danger, call 999."
+
+    async def no_kb(state):
+        return None
+
+    async def walk(turns):
+        w = ComplaintWorld()
+        out = []
+        with patch.object(_ct_node, "_kb_answer", new=no_kb):
+            for text, llm in turns:
+                out.append(await w.turn(text, llm))
+        return w, out
+
+    def every(result, reply):
+        return [reply, *(result.get("extra_replies") or [])]
+
+    check("p1 pending: P1_PENDING_REPLIES_V2 defaults to true", _ct.P1_PENDING_REPLIES_V2 is True)
+    opening = [("My employer punished me for using phone", _h("P3", "verbal")),
+               ("No I'm feeling threatened she pushed me", _h("P1", "physical"))]
+    live = opening + [("You didn't ask my name", N), ("Do you know my name already?\ndo you", N)]
+    w, out = await walk(live)
+    ref = f"`{w.ticket()['ticket_number']}`"
+    check("p1 pending: the live chat -> the safety question, then the P1 message with its reference",
+          "safe" in out[0][1].lower() and out[1][1].startswith("I'm very sorry this is happening.")
+          and ref in out[1][1])
+    check("p1 pending: 'You didn't ask my name' -> \"I don't have your name yet. May I know your "
+          "name? When you are safe, please reply \"safe\".\"", out[2][1] == NOT_YET)
+    check("p1 pending: 'Do you know my name already?' + 'do you' -> not the same line again: "
+          "\"We're here. When you are safe ... call 999.\"", out[3][1] == REPEAT)
+    check("p1 pending: the reference only once in the whole chat (in the P1 message)",
+          sum(t.count(ref) for r, x in out for t in every(r, x)) == 1)
+    w, out = await walk(opening + [("You didn't ask my name", N), ("Do you know my name already?", N),
+                                   ("do you", N)])
+    check("p1 pending: the two messages as two turns -> name line, 'We're here', and never the same "
+          "line twice in a row",
+          out[2][1] == NOT_YET and out[3][1] == REPEAT and out[4][1] != out[3][1]
+          and all(out[i][1] != out[i + 1][1] for i in range(len(out) - 1)))
+
+    # Giving a name while "safe" is pending.
+    w, out = await walk(opening + [("You didn't ask my name", N), ("Siti", N), ("safe", N),
+                                   ("she pushed me against the wall", N)])
+    check("p1 pending: name line -> 'Siti' -> saved, \"Thank you, Siti. I've added your name to your "
+          "case. When you are safe, please reply \"safe\".\"",
+          out[3][1] == "Thank you, Siti. I've added your name to your case. " + SAFE
+          and w.ticket()["captured_info"]["details"]["full_name"] == "Siti")
+    check("p1 pending: then 'safe' -> what happened; her name is not asked again; reference still once",
+          T.WHAT_HAPPENED in out[4][1]
+          and not any(T.NAME_QUESTION in t for r, x in out for t in every(r, x))
+          and sum(t.count(ref_ := f"`{w.ticket()['ticket_number']}`") for r, x in out for t in every(r, x)) == 1)
+    w, out = await walk(opening + [("You didn't ask my name", N), ("safe", N), ("she pushed me", N),
+                                   ("Siti", N)])
+    check("p1 pending: name line -> 'safe' (no name) -> what happened -> her name asked then, as usual "
+          "-> saved",
+          T.WHAT_HAPPENED in out[3][1] and T.NAME_QUESTION in out[4][1]
+          and out[5][1] == "Thank you, Siti. I've added your name to your case.")
+    w, out = await walk(opening + [("my name is Maria", N)])
+    check("p1 pending: 'my name is Maria' unasked -> saved, thanks and the safe line",
+          out[2][1] == "Thank you, Maria. I've added your name to your case. " + SAFE
+          and w.ticket()["captured_info"]["details"]["full_name"] == "Maria")
+
+    # A direct question, and a repeated one.
+    w, out = await walk(opening + [("are you a real person?", N), ("what should I do now?", N),
+                                   ("what should I do now?", N), ("what should I do now?", N)])
+    check("p1 pending: 'are you a real person?' -> a short honest answer plus the safe line",
+          out[2][1] == "I'm Claire, Ming Hwee's AI assistant. " + SAFE)
+    check("p1 pending: a question with no answer -> an honest 'not able to answer here' plus the safe "
+          "line, never the canned line alone",
+          out[3][1] == T.ANSWER_NONE + " " + SAFE and "we have added this to your case" not in out[3][1])
+    check("p1 pending: the same question again -> 'We're here ...', then never twice in a row",
+          out[4][1] == REPEAT and out[5][1] != REPEAT)
+    # The real model re-reads the P1 report in the history and grades these P1 again.
+    P1 = _h("P1", "physical")
+    w, out = await walk(opening + [("You didn't ask my name", P1), ("are you a real person?", P1),
+                                   ("what should I do now?", P1), ("what should I do now?", P1)])
+    DANGER = " If you are in danger, call 999."
+    check("p1 pending: with the model re-grading them P1 -> still the name line, the honest answers "
+          "(with the 999 line) and 'We're here', never the short 'added' line or nothing",
+          out[2][1] == NOT_YET and out[3][1] == "I'm Claire, Ming Hwee's AI assistant. " + SAFE + DANGER
+          and out[4][1] == T.ANSWER_NONE + " " + SAFE + DANGER and out[5][1] == REPEAT)
+    # ...and calls the history "complete": that must not stop "what happened" after "safe".
+    P1F = _h("P1", "physical", facts_complete=True)
+    w, out = await walk(opening + [("You didn't ask my name", P1F), ("Do you know my name already?", P1F),
+                                   ("do you", P1F), ("safe", N), ("she pushed me", N), ("Siti", N)])
+    check("p1 pending: the live chat on to the end -> 'safe' asks what happened, then her name, then "
+          "'Thank you, Siti.' (as on b6702f5), the reference still once",
+          T.WHAT_HAPPENED in out[5][1] and T.NAME_QUESTION in out[6][1]
+          and out[7][1] == "Thank you, Siti. I've added your name to your case."
+          and sum(t.count(f"`{w.ticket()['ticket_number']}`") for r, x in out for t in every(r, x)) == 1)
+    w, out = await walk(opening + [("she hit me just now, what do i do?", P1)])
+    check("p1 pending: a P1 sign in her own words still goes to P1, not answered as a question",
+          T.ANSWER_NONE not in out[2][1] and "Claire" not in out[2][1])
+    w, out = await walk(opening + [("i am scared", N), ("i am scared", N)])
+    check("p1 pending: a repeated statement -> not the identical line twice in a row",
+          out[2][1] != out[3][1])
+    check("p1 pending: 'safe' still continues the flow",
+          T.WHAT_HAPPENED in (await walk(opening + [("You didn't ask my name", N), ("safe", N)]))[1][3][1])
+
+    # Switch off = b6702f5.
+    with patch.object(_ct, "P1_PENDING_REPLIES_V2", False):
+        w, out = await walk(live)
+    check("p1 pending: switch off -> the same 'added to your case' line twice, as in b6702f5",
+          out[2][1].startswith("Thank you, we have added this to your case") and out[3][1] == out[2][1])
+
+
 @contextlib.contextmanager
 def _followups_off():
     """The follow-ups on c1750d3 switched off: these scenarios describe c1750d3."""
@@ -5033,6 +5149,7 @@ def _followups_off():
             patch.object(_ct, "REFERENCE_LAST_ALL_PATHS", False), \
             patch.object(_ct, "ONE_CASE_WHILE_OPEN", False), \
             patch.object(_ct, "P1_REFERENCE_ONCE", False), \
+            patch.object(_ct, "P1_PENDING_REPLIES_V2", False), \
             patch.object(_ct_cc, "SAFETY_LABEL_REPLACES", False), \
             patch.object(settings, "not_safe_closing_v2_enabled", False):
         yield
@@ -5061,7 +5178,8 @@ async def main() -> int:
                      scenario_complaint_webhook,
                      scenario_call_context, scenario_dec2026, scenario_confirm,
                      scenario_send_back_format, scenario_live_3766,
-                     _as_of_c1750d3(scenario_complaint_dec18), scenario_complaint_followups):
+                     _as_of_c1750d3(scenario_complaint_dec18), scenario_complaint_followups,
+                     scenario_p1_pending):
         try:
             await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name
