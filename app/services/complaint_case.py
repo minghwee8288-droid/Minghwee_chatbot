@@ -17,6 +17,7 @@ from typing import Any
 from app.config import settings
 from app.db.supabase import db
 from app.services import assignment as assignment_service
+from app.services import monitor_events
 from app.services import ticket as ticket_service
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,14 @@ async def raise_ticket(
         )
         if ticket:
             await _mirror({**case, "ticket_id": ticket.get("id")}, conversation.get("id"), transcript)
+            kind = monitor_events.complaint_type(case.get("level"))
+            if kind:
+                # ADLC: the event log, by level. Fire-and-forget.
+                monitor_events.record(kind, conversation_id=conversation.get("id"),
+                                      ticket_ref=ticket.get("ticket_number"), level=case.get("level"),
+                                      reason=f"complaint raised ({case.get('complaint_type') or 'unknown type'})",
+                                      details={"complaint_type": case.get("complaint_type"),
+                                               "source": source or "whatsapp"})
             return ticket
         if attempt + 1 < RETRY_ATTEMPTS:
             await asyncio.sleep(RETRY_PAUSE_SECONDS)
@@ -188,6 +197,11 @@ async def write_through(case: dict[str, Any], message: str, transcript: str = ""
             # would pause the bot (TICKET_PICKUP_PAUSES).
             patch["priority"] = "high"
             patch["workflow_status"] = "escalated"
+        if case.get("level") == "P1" and not was_p1:
+            # ADLC: a case that reaches P1 after it was raised is logged like a new P1.
+            monitor_events.record("complaint_p1", ticket_ref=case.get("ticket_number"), level="P1",
+                                  reason=f"complaint raised to P1 ({case.get('complaint_type') or 'unknown type'})",
+                                  details={"complaint_type": case.get("complaint_type"), "raised": True})
         await db.update(ticket_service.TABLE, patch, id=ticket_id)
         service = service_for(case.get("complaint_type"))
         current = list(row.get("service_type") or [])

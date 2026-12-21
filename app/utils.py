@@ -60,6 +60,48 @@ def normalize_phone(raw: str | None) -> str:
     return f"+{digits}"
 
 
+def mask_phone(phone: str | None) -> str:
+    """'+6591234567' -> '+65•••4567': the country code and the last four digits only.
+
+    For alerts, reports and logs that leave the server. The rest of the number
+    is never written anywhere by this bot's tooling (ADLC hardening, 2026-12-21).
+    """
+    digits = digits_only(phone)
+    if not digits:
+        return ""
+    if len(digits) <= 4:
+        return "•" * len(digits)
+    head = digits[:2] if len(digits) > 8 else ""
+    tail = digits[-4:]
+    hidden = "•" * max(1, len(digits) - len(head) - len(tail))
+    return f"+{head}{hidden}{tail}"
+
+
+_LONG_DIGIT_RUN = re.compile(r"\+?\d[\d\s().-]{5,}\d")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# A ticket reference (CB-2026-0123) is not a phone number and is what an alert or a
+# report is FOR, so it is kept as it is.
+_TICKET_REF = re.compile(r"\bCB-\d{4}-\d{4}\b")
+
+
+def mask_text(text: str | None) -> str:
+    """Hide anything in free text that identifies a person: NRIC/FIN, email
+    addresses and any run of seven or more digits (a phone number, however it is
+    spaced). A money figure or a date is shorter than that and survives."""
+    if not text:
+        return ""
+    out = NRIC_PATTERN.sub(NRIC_REDACTION, text)
+    out = _EMAIL.sub("[email]", out)
+    keep: list[str] = []
+    out = _TICKET_REF.sub(lambda m: keep.append(m.group(0)) or f"\x00{len(keep) - 1}\x00", out)
+
+    def _digits(match: re.Match) -> str:
+        return mask_phone(match.group(0)) if len(digits_only(match.group(0))) >= 7 else match.group(0)
+
+    out = _LONG_DIGIT_RUN.sub(_digits, out)
+    return re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m.group(1))], out)
+
+
 def phone_variants(phone: str | None) -> list[str]:
     """Every spelling of a number we might find in the platform tables.
 

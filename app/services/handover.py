@@ -80,6 +80,12 @@ async def _log(
         )
     except Exception:  # noqa: BLE001 - logging must never block the handover itself
         logger.exception("Could not log handover for conversation %s", conversation_id)
+    # ADLC: the dashboard's event log, fire-and-forget (app/services/monitor_events.py).
+    from app.services import monitor_events
+
+    monitor_events.record(monitor_events.HANDOVER, conversation_id=conversation_id, reason=reason,
+                          details={"direction": direction, "has_agent": bool(agent_profile_id),
+                                   "ticket_id": ticket_id})
 
 
 # The only two reasons a bot_to_human row ever actually accompanies a

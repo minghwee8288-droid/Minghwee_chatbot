@@ -63,8 +63,30 @@ async def lifespan(_app: FastAPI):
             "EVERY client on this WhatsApp number."
         )
     logger.info("Forwarded headers are believed only from %s", forwarded.allowed_ips())
+    # ADLC: the model id is logged so a deploy can be checked against the eval
+    # set that was run, and an alias that changes underneath us is refused in
+    # production (CLAUDE.md section 7: changing the model = run the eval first).
+    logger.info("LLM model: %s (reasoning=%s, embeddings=%s)", settings.openrouter_model,
+                settings.llm_reasoning, settings.embedding_model)
+    if not settings.model_is_pinned:
+        message = (f"OPENROUTER_MODEL={settings.openrouter_model!r} is not a pinned version id "
+                   "(an alias such as ~…-latest can change without a deploy)")
+        if settings.is_production:
+            raise RuntimeError(message)
+        logger.warning(message)
+    logger.info("Event log (cb_bot_events): %s; monitoring API: %s",
+                "on" if settings.monitor_events_enabled else "off",
+                "registered" if settings.monitor_api_key else "off (MONITOR_API_KEY empty)")
 
     await init_graph()
+
+    # ADLC: the startup event, after the graph is up, so a dashboard can see
+    # every restart with its version and model.
+    from app.services import monitor_events
+
+    monitor_events.record(monitor_events.STARTUP, reason="process started",
+                          details={"version": __version__, "model": settings.openrouter_model,
+                                   "environment": settings.environment})
 
     # Off by default (app/services/recovery.py). Started here so "until" is
     # taken before the first live request, and not awaited, so a slow turn does
@@ -136,6 +158,11 @@ def create_app() -> FastAPI:
     if os.environ.get("SUGGEST_SECRET"):
         from app.suggest.router import router as suggest_router
         application.include_router(suggest_router)
+    # GET /internal/monitor/* (the dashboard's read-only API): registered only when
+    # MONITOR_API_KEY is set, like the two routes above.
+    if settings.monitor_api_key:
+        from app.monitor.router import router as monitor_router
+        application.include_router(monitor_router)
     application.add_api_route("/", root, methods=["GET"])
     return application
 

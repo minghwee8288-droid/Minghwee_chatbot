@@ -36,6 +36,7 @@ from app.graph.nodes.intent_classifier import (
     non_english_harm_check_due,
 )
 from app.services import assignment as assignment_service
+from app.services import monitor_events
 from app.services import call_context
 from app.services import contact as contact_service
 from app.services import conversation as conversation_service
@@ -1313,9 +1314,9 @@ async def _process_locked(
     timing.phase("graph")
     try:
         result = await run_turn(thread_id, payload)
-    except Exception:  # noqa: BLE001 - a broken turn must not leave the client hanging
+    except Exception as exc:  # noqa: BLE001 - a broken turn must not leave the client hanging
         logger.exception("Graph execution failed for conversation %s", conversation["id"])
-        await _fail_over_to_human(conversation)
+        await _fail_over_to_human(conversation, f"unhandled exception in turn: {type(exc).__name__}")
         return
     timing.phase("send")
 
@@ -1406,8 +1407,13 @@ async def _process_locked(
         await message_service.send_bot_reply(conversation, reply)
         for line in result.get("extra_replies") or []:
             await message_service.send_bot_reply(conversation, line)
-    except WhapiError:
-        await _fail_over_to_human(conversation)
+    except WhapiError as exc:
+        # ADLC: the event log sees a reply that did not reach the client (timeouts
+        # included; a timeout whose echo arrived was delivered and never raises).
+        monitor_events.record(monitor_events.SEND_FAILED, conversation_id=conversation["id"],
+                              reason=f"reply not delivered: {type(exc).__name__}",
+                              details={"error": type(exc).__name__, "chars": len(reply)})
+        await _fail_over_to_human(conversation, f"reply not delivered: {type(exc).__name__}")
         return
     # The reply clears the indicator on the client's phone; stop refreshing it.
     await typing_indicator.stop(phone, clear=False)
@@ -1427,8 +1433,12 @@ async def _process_locked(
     )
 
 
-async def _fail_over_to_human(conversation: dict[str, Any]) -> None:
+async def _fail_over_to_human(conversation: dict[str, Any], reason_text: str = "") -> None:
     """If the bot cannot function, a human must pick the conversation up."""
+    # ADLC: a bot_error is logged to cb_bot_events. record() returns at once; it
+    # never delays the handover below.
+    monitor_events.record(monitor_events.BOT_ERROR, conversation_id=conversation.get("id"),
+                          reason=reason_text or "bot_error handover")
     try:
         await handover_service.to_human(
             conversation,

@@ -161,6 +161,14 @@ app/
     recovery.py      startup scan for messages a crash left unanswered. OFF
                      (STARTUP_RECOVERY_SCAN); needs recovery_001_claims applied
     transcription.py voice notes -> text
+    monitor_events.py  the event log cb_bot_events (ADLC, 2026-12-21): failed send, bot_error,
+                     handover, ticket_raised, complaint_p1..p4, health_fail, startup;
+                     fire-and-forget after the reply path, masked (MONITOR_EVENTS_ENABLED)
+  monitor/           GET /internal/monitor/* (ADLC): the dashboard's read-only API, header
+                     X-Monitor-Key, registered only when MONITOR_API_KEY is set. reader.py
+                     (BEGIN READ ONLY on SUPABASE_DB_URL + FakeReader + name masking),
+                     stats.py (a day's numbers, trends, the event feed, complaints, the weekly
+                     review sample), router.py, approvals.json (generated). docs/MONITOR_API.md
   db/supabase.py     service-role client (bypasses RLS), read retries, insert_numbered
 scripts/             preflight, retrieval check, reset, simulate, SQL migrations
   sql/               kb_rules_001_create, kb_rules_002_seed, kb_owner_001_tag_loader,
@@ -204,6 +212,29 @@ scripts/             preflight, retrieval check, reset, simulate, SQL migrations
                      own embed_query; kb-admin must reproduce that vector to publish
   target_guard.py    every writing script calls require_ref(): prints the ref and
                      exits unless SUPABASE_URL (and the DB URL) name that project
+  eval/              the real-model eval set (ADLC, 2026-12-21): run_eval.py runs
+                     cases.py (44 scripted conversations, the Dec live bugs as cases)
+                     through the real graph and the REAL model with the DB, Whapi and
+                     the KB search faked (world.py, kb_fixture.json); net_guard.py lets
+                     only OpenRouter through; results/<date>.md, masked
+  predeploy.sh       the gate: every offline suite + the eval; exit 1 on any failure
+                     or a pass rate under EVAL_MIN_PASS (95). Run before every push.
+  daily_report.py    yesterday's numbers (SGT), read-only, printed and saved (the same
+                     numbers as GET /internal/monitor/summary); sent nowhere
+  weekly_review.py   ~15 masked real chats of the past week as a markdown file for a
+                     human (the same sample as GET /internal/monitor/review-sample)
+  approvals.py       regenerates docs/APPROVALS.md and app/monitor/approvals.json from
+                     prompt.md's approval marks
+  selfcheck_adlc.py  the offline suite for all of the above (no network)
+  sql/monitor_events_001_create.sql  cb_bot_events (NOT APPLIED when written) + rollback
+docs/RUNBOOK.md      switch off a feature, roll back, health, stop the bot, the switch list
+docs/APPROVALS.md    generated: every PENDING THOMAS APPROVAL / APPROVED line, status
+docs/MONITOR_API.md  the monitoring API's endpoints and shapes, and how to embed the panels
+monitor-ui/          Next.js operations dashboard (own Vercel project; imports nothing from
+                     app/): login from MONITOR_UI_USERS, status bar, today's tiles, event feed,
+                     complaints, intake funnel, 7/30-day trends, weekly review, approvals;
+                     polls every 60 s through its own route handlers, which hold the API key;
+                     "Bot unreachable" when the API does not answer. See monitor-ui/README.md
 portal-ui/           React + Vite ticket dashboard (separate deliverable)
 render-service/      headless-Chromium page renderer for kb-admin's KB watcher
                      (2026-10-15): its OWN container and compose file on the bot's
@@ -812,6 +843,10 @@ because the lead is opened early and the ticket is created much later.
 | The details list shows the client's own words, never an invented count, and a count correction moves everywhere it applies | `info_collector.client_quotes` / `stated_counts_only` + `state.said_info` + `confirm.own_words` / `reconcile` (`CONFIRM_BEFORE_CLOSE_ENABLED`; the bedroom guard `ALL_AT_ONCE_FIX_ENABLED`) | Live 3766, 16 Dec 2026: "HDB 4 room 2 bathrooms" was listed "HDB 4-5 room" and "2 bedrooms, 2 bathrooms"; "actually 3 kids" left Household "4 adults and 2 kids" and dropped the ages. The extraction (confirming flows only) also returns `_said`, each field's exact words; a quote is kept only if it is in THIS message and only while the field holds the value it came with, and the list shows it (the ticket keeps the filed value). A bedroom/bathroom count not beside that noun in the client's words is not filed. A correction that is only a count is spliced into the old answer; the same old count in another detail moves with it ("I've also changed Household to match"); a household given only as a total is asked once ("Is your household now 7 people?"). Labels distinct per flow ("First-timer or experienced", "Reason for the replacement"...). |
 | A helper's registration closes on two fixed messages | `app/graph/candidate_close.py` (`MESSAGE_1`, `message_2`) from `info_collector`, reference by `ticket_creator` (`CANDIDATE_CLOSE_V2_ENABLED`) | 16 Dec 2026 (live CB-2026-0334). After she confirms: what to send us (1-5, the video tips as `•`), then what happens next (1-6) with "Your reference number is <REF>..." once; without a ticket that sentence is left out. Approved text, `reply_is_fixed`, so no list guard renumbers it. English only; a helper mainly not writing English keeps the translated documents request and the model's closing. Her all-at-once list has one question per item (`ALL_AT_ONCE_FIX_ENABLED`). |
 | The same safety message goes once per case in 10 minutes | `complaint_triage.safety_once` + `triage.safety_sent` / `safety_added` on the ticket (`SAFETY_TEMPLATE_ONCE`) | Live 17-18 Dec (CB-2026-0343, 0347): "no" and "she hit me" seconds apart ran as two turns, and both sent the full P1 template with the same reference. A P1 reply is must-send, so the webhook's repeat guard let it through. Now a message that would bring back a template sent in the last 10 minutes is added to the case. If it says something new, the reply is the short `SAFETY_ADDED` line, once; otherwise nothing is sent. A different safety template (P1 -> suicide) still goes. Messages inside one grouping wait were already one turn (`debouncer`); this covers a message that lands after the turn started. |
+| An event-log write never delays or blocks a client's reply, and a missing table costs one ERROR per 10 minutes, no retry | `app/services/monitor_events.py` (`record` schedules a task and returns; `MONITOR_EVENTS_ENABLED`) from `webhook._fail_over_to_human` (bot_error), the `WhapiError` branch of `_process_locked` (send_failed), `handover._log` (handover), `ticket.create` (ticket_raised), `complaint_case.raise_ticket` / `write_through` (complaint_p1..p4), `health.readiness` (health_fail, once per 10 min) and `main.lifespan` (startup) | ADLC, 2026-12-21. Measured in `selfcheck_adlc.py`: `record()` returns in under 0.1 s while the insert takes 0.4 s. A row holds the type, the conversation id, the ticket reference, the level, one masked line of reason and a `details` jsonb of ids and counts; never a phone number, a name or a message's text. No push notification anywhere: the dashboard pulls. |
+| Nothing the bot's tooling writes or serves carries a phone number or an email | `utils.mask_text` / `mask_phone`, used by the event log, the monitoring API, `scripts/daily_report.py`, `scripts/weekly_review.py` and the eval results | Runs of seven or more digits, emails and NRICs are masked; a `CB-YYYY-NNNN` reference, a money figure and a short number survive. The review sample also replaces every name we hold for the chat, and each word of it (`monitor.reader.mask_names`). |
+| The monitoring API is read-only and does not exist without its key | `app/monitor/router.py` (`MONITOR_API_KEY`, header `X-Monitor-Key`, 404 unregistered / 401 wrong) + `monitor.reader.Reader` (`BEGIN READ ONLY`) inside `readonly.read_only()`, at most two queries at once, 15 s cap | `FakeReader` asserts every query is a SELECT; `selfcheck_adlc.py` runs the real app over it. The exception text never reaches the body (it can quote the URL). |
+| The model id is one exact version, logged at startup, and an alias is refused in production | `settings.model_is_pinned` + `main.lifespan` | `openai/gpt-5.6-luna` is the fixed 5.6 Luna version in OpenRouter's catalogue (read 2026-12-21: no dated snapshot ids exist for this family; `~openai/gpt-luna-latest` is the alias that moves). `OPENROUTER_MODEL` from `.env`; changing it = run `scripts/eval/run_eval.py` first. |
 | A send that timed out is not lost and not doubled | `message.send_bot_reply` (`RESEND_AFTER_NO_ECHO`) + `note_echo` from `webhook.handle_outbound`; `typing_time_for` (`TYPING_TIME_CAP`) | 18 Dec, 12:43 UTC: the not-safe reply hit a ReadTimeout after 30 s, was rightly not retried, and the chat went to a human (`bot_error`). Now, after a ReadTimeout, the bot waits up to 10 s for Whapi's from_me echo of that text: if the echo comes, the message was delivered; if not, it is resent once. A second failure still hands the chat over. `typing_time` was not the cause: with the indicator on it is not sent, and otherwise it is 0.5 s (at most 15 s in the client). It is now capped at 5 s. |
 | After "safe": what happened, then her name, then the reference message | `complaint_triage._after_safe` / `what_happened_due` / `_finish_kind` + `triage.wh_step` / `ref_due` (`REFERENCE_LAST`, `ASK_WHAT_HAPPENED`) | A P3 "safe" sent the ask and the ticket paragraph together, with the name question as a separate message, so two questions were open at once. A P2 case that went to P1 never asked what happened. Now every path asks what happened once (unless she already said in full), then her name, then the ticket paragraph with the reference. The ticket is still created on her first message. A skipped name, or any other next message, gets the reference message. P4 is unchanged. |
 | A question while "safe / not safe" is open is answered | `complaint_triage.asks_a_question` -> `SAFETY_KB` in `nodes/complaint_triage` (`ANSWER_WHILE_SAFETY_PENDING`) | 18 Dec, 3766: "Can my employer keep my passport?" got only "added to your case". Now a question the records answer gets the P4 short answer, then "Are you safe right now? Please reply \"safe\" or \"not safe\"". The same case, no new ticket, and safety is still awaited. With no answer in the records, she gets today's reply. |
@@ -1348,6 +1383,19 @@ Easy to get wrong:
   `HELP_MATCH_COUNT` (8). The body cap (32 KB) and message limits are constants. An empty
   value takes the default. The nginx block (`docs/nginx_help_location.conf`, already added
   to `docs/nginx_allowlist.conf`) caps the body at 32k too.
+- **ADLC hardening (2026-12-21).** `MONITOR_EVENTS_ENABLED` (true) — the event log
+  `cb_bot_events` (a failed send, a bot_error, every handover and ticket, complaints by
+  level, a degraded health check, startup); needs `scripts/sql/monitor_events_001_create.sql`
+  applied, else one ERROR per 10 minutes and the bot is unaffected. `MONITOR_API_KEY`
+  (empty) — `GET /internal/monitor/*` for the dashboard; **empty = the routes do not exist**;
+  set it on the server (`openssl rand -hex 32`), the same value in the monitor-ui Vercel
+  project, and add the nginx block (`docs/nginx_allowlist.conf`). The dashboard's own
+  variables (Vercel): `MONITOR_API_URL`, `MONITOR_API_KEY`, `MONITOR_UI_USERS`
+  (`user:password,...`, or `sha256:<hex>`), `MONITOR_UI_SESSION_SECRET`, `MONITOR_UI_SESSION_HOURS`.
+  `EVAL_MIN_PASS` (95) — `scripts/predeploy.sh`'s threshold for the eval set.
+  **`OPENROUTER_MODEL` must be an exact version id** (`settings.model_is_pinned`): production
+  refuses `~…` or `…-latest` at startup; the id is logged. Changing the model = run the full
+  eval set first and read the failures. No push alerts of any kind exist, by decision.
 - `HISTORY_LIMIT` (40) — past messages loaded into each prompt. The `.env` value
   **overrides** the code default, so bumping the default alone changes nothing on a box
   whose `.env` pins it. Collected fields persist in the checkpoint independently; this is
@@ -2606,6 +2654,36 @@ python scripts/seed_case_testdata.py   # the ONLY selfcheck that writes. Creates
 python scripts/watch_conversation.py --follow
 docker compose logs chatbot | python scripts/latency_report.py   # p50/p90 per step
 
+# ADLC (2026-12-21): the gate, the eval set, the reports
+bash scripts/predeploy.sh              # BEFORE EVERY git push TO MAIN: every offline suite,
+                                       #   then the real-model eval set; exit 1 on any offline
+                                       #   failure or an eval pass rate under EVAL_MIN_PASS (95).
+                                       #   Prints the count of wording lines still PENDING
+                                       #   THOMAS APPROVAL as a warning. --skip-eval = suites only.
+python scripts/eval/run_eval.py        # the eval set alone: 44 scripted conversations on the
+                                       #   REAL model (OpenRouter only; DB, Whapi, KB search
+                                       #   faked), one at a time (~40 min, ~1,000 calls), graded
+                                       #   on behaviour; writes scripts/eval/results/<date>.md
+                                       #   (masked). --only <ids or tags>, --list, --transcripts.
+                                       #   A model change needs this run first.
+python scripts/selfcheck_adlc.py       # the event log (never blocks a reply, one ERROR per
+                                       #   window, masked), the monitoring API on the real app
+                                       #   over a FakeReader, the stats, approvals, the gate's
+                                       #   exit codes. No network.
+python scripts/daily_report.py         # yesterday's numbers (SGT), read-only; printed and saved
+                                       #   to reports/daily/<date>.md; sent nowhere. --print =
+                                       #   stdout only. The dashboard shows the same numbers
+                                       #   (GET /internal/monitor/summary); a cron is optional:
+                                       #   10 0 * * * cd /home/deploy/Minghwee_chatbot && docker compose exec -T chatbot python scripts/daily_report.py >> /var/log/claire_daily.log 2>&1
+python scripts/weekly_review.py        # ~15 masked real chats of the past week with a checklist,
+                                       #   reports/weekly/<date>.md; read-only, sent nowhere. The
+                                       #   dashboard's Weekly review tab is the same sample.
+python scripts/approvals.py            # regenerate docs/APPROVALS.md + app/monitor/approvals.json
+                                       #   from prompt.md (--check, --pending)
+curl -s -H "X-Monitor-Key: $MONITOR_API_KEY" http://127.0.0.1:8000/internal/monitor/status   # on the server
+# scripts/ is not in the image: `docker compose cp scripts/. chatbot:/app/scripts` first (see below).
+# monitor-ui: cd monitor-ui && npm install && npm run build   (Vercel project, root monitor-ui/)
+
 python scripts/unsilence_conversation.py --list       # stood-down threads the bot should own
 python scripts/unsilence_conversation.py +6591234567  # put the bot back, thread KEPT
 
@@ -2817,6 +2895,63 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-21** - **ADLC hardening: tools around the bot, no change to how Claire replies.**
+  (1) **Eval set** (`scripts/eval/`): 44 scripted conversations through the real graph and
+  the REAL model, with the database, Whapi and the knowledge-base search faked in memory
+  (the KB is the live Q&A rows exported read-only into `kb_fixture.json`, one phone-like
+  run masked). Every service intake (one by one, all at once, confirmation, correction),
+  send-back (the "greta" case), speak-to-staff, name denial and "ok", the KB fee and
+  passport questions, every complaint path (P1 not safe, P2 physical with Q3-Q5, P3
+  verbal, hunger + unwell = 995, the unknown-number who question, the employer's "my
+  helper hit me", hot water, suicide, a P4 question, Bahasa), a runaway helper, an
+  employer emergency, a vague action and a call on an open ticket, a greeting. Checks read
+  behaviour, never wording. `net_guard.py` lets only OpenRouter through and fails the run
+  on any other host. Cases run one at a time: every world patches the same module
+  attributes for its turn, and three concurrent cases made one resume on another's graph.
+  **Real runs on 2026-12-21 (three, 9 min each, OpenRouter only): 42/44 (95.5%) then
+  41/44 (93.2%) on the recorded run (`results/2026-12-21.md`), so run to run it sits at the
+  95% gate.** Stable finding: on a P2 physical complaint the reference goes out twice (in
+  Thomas's P2 template and again in the short "added to your case" follow-up). Flaky
+  findings, each seen in one run of three: a verbal complaint's account ("she shouted at me
+  yesterday") re-graded P2 by the model, so the P2 template (with "Is it safe to chat?")
+  went out after safety was already settled; "my employer is not giving me food" from a
+  helper's number not read as a complaint at all and run as a new-hire intake; a fee
+  question mid-intake answered with the three fees and no pending question re-asked. Model
+  behaviour is unchanged in this change; these are the eval's first findings to decide on. (2) **The gate**, `scripts/predeploy.sh`:
+  nine offline suites + the eval, PASS/FAIL summary, exit 1 on any offline failure or a
+  pass rate under `EVAL_MIN_PASS` (95); pending approvals are a warning. (3) **Model
+  pinning**: `settings.model_is_pinned`, the id logged at startup, an alias refused in
+  production. OpenRouter's catalogue has no dated snapshot for this family, so
+  `openai/gpt-5.6-luna` is the pinned id and the default stays. (4) **No push alerts, by
+  the client's decision mid-task** (a first draft sent WhatsApp/email/Telegram alerts and
+  was removed). Instead the **event log** `cb_bot_events` (`app/services/monitor_events.py`,
+  `MONITOR_EVENTS_ENABLED`; migration `scripts/sql/monitor_events_001_create.sql`, NOT
+  APPLIED, with a rollback): send_failed, bot_error, handover, ticket_raised,
+  complaint_p1..p4, health_fail (once per 10 min), startup; fire-and-forget after the reply
+  path; ids, counts and one masked line only. (5) The **monitoring API**
+  (`app/monitor/`, `GET /internal/monitor/{status,summary,events,trends,complaints,
+  review-sample,approvals}`, header `X-Monitor-Key`, 404 without `MONITOR_API_KEY`), every
+  call a `BEGIN READ ONLY` transaction off the loop, documented in `docs/MONITOR_API.md`,
+  with its nginx block in `docs/nginx_allowlist.conf`. `scripts/daily_report.py` and
+  `scripts/weekly_review.py` are print-and-save wrappers over the same `app/monitor/stats.py`
+  and send nothing. (6) **monitor-ui/**: a standalone Next.js dashboard (own Vercel project)
+  with login from `MONITOR_UI_USERS`, a status bar (bot, WhatsApp, last message, model,
+  version), today's tiles, the event feed with filters (failures and P1 in red), a
+  complaints panel, the intake funnel per service, 7/30-day trends, a Weekly review tab and
+  an Approvals tab; 60 s auto-refresh, a "Bot unreachable" state, the key only in its route
+  handlers; reusable components for the Ming Hwee OS. `npm run build` passes. (7)
+  `docs/RUNBOOK.md`. (8) `docs/APPROVALS.md` + `app/monitor/approvals.json` generated by
+  `scripts/approvals.py`: 22 entries, 21 pending. `utils.mask_phone` / `mask_text` are the
+  one masking rule (a ticket reference survives). Verified: `selfcheck_adlc.py` 52/52 (the
+  event log returns in <0.1 s with a 0.4 s insert, one ERROR per window, masked; the hooks
+  on `_fail_over_to_human`, complaint tickets, `handover._log`, `ticket.create` and a
+  degraded health body; the API on the real app over a FakeReader: 401/404/400, every
+  endpoint, no digit run or name in a body; the stats on canned rows; the gate's exit codes
+  0/1/1/0/2); every existing suite the same or higher; `daily_report.py --print` and
+  `weekly_review.py` run read-only against production (the sample in the scratchpad, not
+  the repo). Not deployed; `MONITOR_API_KEY` must be set on the server and the migration
+  applied.
 
 - **2026-12-21** - **Complaint order change: safety first on every complaint**
   (`complaint_triage.COMPLAINT_SAFETY_FIRST_ALWAYS`, default true; it replaces

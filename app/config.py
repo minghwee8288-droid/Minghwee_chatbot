@@ -463,6 +463,35 @@ class Settings(BaseSettings):
     # means no key opens it, and only a request from inside the container sees them.
     health_details_key: str = ""
 
+    # --- ADLC hardening (2026-12-21) ---
+    # The event log cb_bot_events (app/services/monitor_events.py): a failed send,
+    # a bot_error, every handover and ticket, complaints by level, a degraded
+    # health check, startup. Written after the reply path, never awaited by it;
+    # no phone number or message text. Needs scripts/sql/monitor_events_001
+    # applied; with the table missing it logs one ERROR per 10 min and the bot is
+    # unaffected. False = nothing is written.
+    monitor_events_enabled: bool = True
+    # The monitoring API, GET /internal/monitor/* (app/monitor/), read-only, header
+    # X-Monitor-Key. Empty = the routes are never registered (404). The dashboard
+    # (monitor-ui/) calls it server to server with this key.
+    monitor_api_key: str = ""
+
+    @property
+    def model_is_pinned(self) -> bool:
+        """Whether OPENROUTER_MODEL names one exact version, not a moving alias.
+
+        OpenRouter's catalogue (read 2026-12-21) carries no dated snapshot ids
+        for this family: `openai/gpt-5.6-luna` IS the fixed 5.6 Luna version,
+        while `~openai/gpt-luna-latest` is the alias that changes underneath
+        you. So pinned = a version number in the slug and no `latest`/`~`.
+        """
+        slug = (self.openrouter_model or "").strip().lower()
+        if not slug or slug.startswith("~") or "latest" in slug:
+            return False
+        import re as _re
+
+        return bool(_re.search(r"\d", slug.split("/")[-1]))
+
     @property
     def is_production(self) -> bool:
         return self.environment.lower() in {"production", "prod"}

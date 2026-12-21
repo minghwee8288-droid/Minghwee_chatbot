@@ -36,6 +36,7 @@ _SECRETS = (
     "OPENROUTER_API_KEY", "OPENAI_API_KEY", "EMBEDDING_API_KEY", "TRANSCRIPTION_API_KEY",
     "SUGGEST_SECRET", "ADMIN_PREVIEW_SECRET", "HEALTH_DETAILS_KEY", "BOT_ALLOWED_NUMBERS",
     "INTERNAL_NUMBERS",
+    "MONITOR_API_KEY",
 )
 os.environ["APP_ENV_FILE"] = str(Path(__file__).with_name(".no-such-env-file"))
 for _name in _SECRETS:

@@ -142,4 +142,13 @@ async def readiness(request: Request) -> dict[str, object]:
         checks = {k: ok for k, ok in checks.items() if k in _CRITICAL_CHECKS}
         body["checks"] = checks
     body["status"] = "ok" if all(checks.values()) else "degraded"
+    if body["status"] != "ok":
+        # ADLC: one health_fail event per 10 min window (the check runs every 30 s);
+        # the body is unchanged.
+        from app.services import monitor_events
+
+        failing = sorted(k for k, ok in checks.items() if not ok)
+        monitor_events.record_once(monitor_events.HEALTH_FAIL, "health_fail",
+                                   reason="health check degraded: " + ", ".join(failing),
+                                   details={"failing": failing})
     return body

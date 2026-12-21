@@ -26,3 +26,6 @@ prompt.docx
 
 # client documents (never commit)
 docs/*.docx
+
+# ADLC reports (counts only, but kept out of git)
+reports/

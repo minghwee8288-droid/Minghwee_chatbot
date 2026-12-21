@@ -3962,6 +3962,14 @@ async def create(
             payload["priority"],
             conversation["id"],
         )
+        # ADLC: the dashboard's event log, fire-and-forget (app/services/monitor_events.py).
+        from app.services import monitor_events
+
+        monitor_events.record(monitor_events.TICKET_RAISED, conversation_id=conversation["id"],
+                              ticket_ref=ticket.get("ticket_number"), level=complaint_level,
+                              reason=f"ticket raised: {service_type}",
+                              details={"service": service_type, "stored": stored_service,
+                                       "priority": payload["priority"]})
     return ticket
 
 

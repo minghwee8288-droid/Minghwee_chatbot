@@ -1,0 +1,218 @@
+{
+ "pending": 21,
+ "approved": 1,
+ "entries": [
+  {
+   "line": 3449,
+   "section": "Helper complaints: severity and triage (4 November)",
+   "status": "pending",
+   "switches": [
+    "WARM_P1_WORDING",
+    "WARM_WORDING"
+   ],
+   "wording": [
+    "how many rest days do I get"
+   ],
+   "excerpt": "`settings.complaint_triage_enabled` (true). From a helper or an unknown sender, every message is graded P1-P4 beside the classifier, and the replies are fixed text, not model-written: the wording is Thomas's guidelines o"
+  },
+  {
+   "line": 3594,
+   "section": "1. Claire's intro line, in place of the question-style offer (`info_collector.INTRO_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "  Job seeker (registration), helper's own transfer   match you with the right employer   PENDING THOMAS APPROVAL  "
+  },
+  {
+   "line": 3595,
+   "section": "1. Claire's intro line, in place of the question-style offer (`info_collector.INTRO_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "  Direct hire   process your direct hire   PENDING THOMAS APPROVAL  "
+  },
+  {
+   "line": 3596,
+   "section": "1. Claire's intro line, in place of the question-style offer (`info_collector.INTRO_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "  Replacement   find the right replacement helper   PENDING THOMAS APPROVAL  "
+  },
+  {
+   "line": 3597,
+   "section": "1. Claire's intro line, in place of the question-style offer (`info_collector.INTRO_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "  Employer transfer   arrange the transfer   PENDING THOMAS APPROVAL  "
+  },
+  {
+   "line": 3598,
+   "section": "1. Claire's intro line, in place of the question-style offer (`info_collector.INTRO_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "  Home leave   arrange the home leave   PENDING THOMAS APPROVAL  "
+  },
+  {
+   "line": 3599,
+   "section": "1. Claire's intro line, in place of the question-style offer (`info_collector.INTRO_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "  Insurance   arrange the insurance   PENDING THOMAS APPROVAL  "
+  },
+  {
+   "line": 3600,
+   "section": "1. Claire's intro line, in place of the question-style offer (`info_collector.INTRO_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "  Work permit renewal   renew the Work Permit   PENDING THOMAS APPROVAL  "
+  },
+  {
+   "line": 3601,
+   "section": "1. Claire's intro line, in place of the question-style offer (`info_collector.INTRO_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "  Passport renewal   renew the passport   PENDING THOMAS APPROVAL  "
+  },
+  {
+   "line": 3624,
+   "section": "3. Special requirements, in place of the extra-duties question (`ticket.SPECIAL_REQUIREMENTS_Q_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "New hire and employer transfer, in the same place in the flow. PENDING THOMAS APPROVAL:"
+  },
+  {
+   "line": 3643,
+   "section": "5. A job seeker's documents (`info_collector.JOBSEEKER_DOCS_REQUEST_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [
+    "Your registration is complete ... what\nhappens next"
+   ],
+   "excerpt": "Sent as its own message just before her \"Your registration is complete ... what happens next\" message. Translated into her language through the complaint flow's translation path when she is not writing English (the Engli"
+  },
+  {
+   "line": 3685,
+   "section": "2. Sending a helper home, without a replacement (`SEND_BACK_INTENT_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [
+    "Can I terminate my helper's employment early?"
+   ],
+   "excerpt": "Fixed text (PENDING THOMAS APPROVAL). The process sentence is the knowledge base's own row (\"Can I terminate my helper's employment early?\"), quoted, never written by the model; with no such row it is left out."
+  },
+  {
+   "line": 3737,
+   "section": "4. \"Talk to Shirley\" (`SPEAK_TO_STAFF_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "Their next message is saved as the ticket's reason (PENDING THOMAS APPROVAL), followed by the reference sentence once:"
+  },
+  {
+   "line": 3800,
+   "section": "7. The intake message (`INTAKE_MSG_V2_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "Other services, same structure (PENDING THOMAS APPROVAL), with the purpose clauses in the 15 November table:"
+  },
+  {
+   "line": 3891,
+   "section": "Send-back (`SEND_BACK_INTENT_ENABLED`)",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "A question the client did not answer is asked again before the next one, in other words. PENDING THOMAS APPROVAL, all three:"
+  },
+  {
+   "line": 3982,
+   "section": "The helper's registration close (`CANDIDATE_CLOSE_V2_ENABLED`)",
+   "status": "approved",
+   "switches": [],
+   "wording": [],
+   "excerpt": "APPROVED. Sent when she confirms her details, as two WhatsApp messages, fixed text, English only. A helper mainly not writing English keeps the earlier close (the documents request in her language, then the model's closi"
+  },
+  {
+   "line": 4030,
+   "section": "Helper complaints: live tests of 17-18 December",
+   "status": "pending",
+   "switches": [],
+   "wording": [],
+   "excerpt": "Every line in this section is fixed text, not a model prompt. The new lines are PENDING THOMAS APPROVAL. Each change has its own switch in `app/graph/complaint_triage.py` (the last two are in `app/services/message.py`); "
+  },
+  {
+   "line": 4115,
+   "section": "Follow-ups of 18 December (on c1750d3)",
+   "status": "pending",
+   "switches": [
+    "NOT_SAFE_CLOSING_V2_ENABLED"
+   ],
+   "wording": [],
+   "excerpt": "**The P1 message's closing** (`NOT_SAFE_CLOSING_V2_ENABLED`, PENDING THOMAS APPROVAL). The rest of the template is unchanged:"
+  },
+  {
+   "line": 4129,
+   "section": "Follow-ups of 18 December (on c1750d3)",
+   "status": "pending",
+   "switches": [
+    "REFERENCE_LAST_ALL_PATHS"
+   ],
+   "wording": [],
+   "excerpt": "**The reference message, last on every path** (`REFERENCE_LAST_ALL_PATHS`). The P2 template and the P4 ticket go without their reference when her name is asked next. After P2, which already said a ticket was issued, her "
+  },
+  {
+   "line": 4177,
+   "section": "Follow-ups of 18 December (on c1750d3)",
+   "status": "pending",
+   "switches": [
+    "COMPLAINT_ASK_WHO",
+    "COMPLAINT_NAME_FIRST",
+    "NAME_AFTER_P1"
+   ],
+   "wording": [
+    "I'm so sorry to hear this, and thank you for telling me. May I know your\nname? It's fine to skip this if you prefer.",
+    "Thank you, <Name>. Are you safe right\nnow?",
+    "Thank you. Are you safe right now?",
+    "May I know your name? It's fine to skip this if you prefer."
+   ],
+   "excerpt": "**Complaint order** (`COMPLAINT_NAME_FIRST`, PENDING THOMAS APPROVAL). A complaint with no danger in it opens: \"I'm so sorry to hear this, and thank you for telling me. May I know your name? It's fine to skip this if you"
+  },
+  {
+   "line": 4197,
+   "section": "Follow-ups of 18 December (on c1750d3)",
+   "status": "pending",
+   "switches": [],
+   "wording": [
+    "So I can help you properly — are you a helper (domestic worker) or an\nemployer? And may I know your name? It's fine to skip this.",
+    "helper",
+    "Thank you.",
+    "Role unknown — sender didn't say\nhelper or employer"
+   ],
+   "excerpt": "On a danger opener from such a number the safety reply comes first, and the reply after it carries, as its own line: \"So I can help you properly — are you a helper (domestic worker) or an employer? And may I know your na"
+  },
+  {
+   "line": 4204,
+   "section": "Follow-ups of 18 December (on c1750d3)",
+   "status": "pending",
+   "switches": [
+    "COMPLAINT_NAME_FIRST",
+    "COMPLAINT_P2_SAFETY_CHECKS",
+    "COMPLAINT_SAFETY_FIRST_ALWAYS"
+   ],
+   "wording": [
+    "I'm so sorry to hear this, and thank you for telling me. Are you safe right now?",
+    "Thank you for letting me know. Are you hurt\nor feeling very unwell?",
+    "If you are very unwell, please call 995 or go to your\nnearest hospital A&E.",
+    "Thank you. May I know your name? It's fine\nto skip this if you prefer."
+   ],
+   "excerpt": "**Complaint order change** (21 Dec, on 0e7de5e; `COMPLAINT_SAFETY_FIRST_ALWAYS`, which replaces `COMPLAINT_NAME_FIRST`; PENDING THOMAS APPROVAL). Every complaint opens with the safety question, never the name: \"I'm so so"
+  }
+ ]
+}
