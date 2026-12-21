@@ -4219,5 +4219,10 @@ and the ticket message with the reference: for a P3 "We have issued a ticket. Th
 Family Care Consultant will reach out to you during the next working day. Your reference is
 CB-…."; for a P2 Thomas's P2 template ("Thank you for telling us. This sounds serious, and we have
 flagged your case. … Your reference is CB-….") with its safety questions, already asked, left out.
-The ticket is still raised on her first message. The P2 chat questions (is it safe to chat, is the
-person nearby, can you leave) are not asked under this order.
+The ticket is still raised on her first message. For a physical-harm complaint (physical, sexual,
+confinement) the P2 safety checks follow "hurt or unwell", one per message, before the name
+(`COMPLAINT_P2_SAFETY_CHECKS`): "Thank you. Is it safe to chat now, or could someone else see this
+phone?", "I want to make sure you're okay. Is the person who hurt you nearby right now?", "Can you
+leave the house if you need to?" - an unsafe answer gets the existing handling (not safe to chat:
+the NOT-SAFE message and the best time to contact; cannot leave: the P1 message). Non-physical
+complaints (verbal, food, salary) skip them.

@@ -1264,7 +1264,9 @@ Easy to get wrong:
   The P1 decision of 18 Dec, default True, False = the d1a8458 behaviour:
   `complaint_triage.P1_REFERENCE_ONCE` (the reference only in the P1 message).
   The complaint order change of 21 Dec: `complaint_triage.COMPLAINT_SAFETY_FIRST_ALWAYS`
-  (default True; False, with `COMPLAINT_NAME_FIRST` True, = 0e7de5e).
+  (default True; False, with `COMPLAINT_NAME_FIRST` True, = 0e7de5e), and
+  `complaint_triage.COMPLAINT_P2_SAFETY_CHECKS` (default True; False = 7222625: no Q3-Q5 on a
+  physical-harm complaint before the name).
   The live test of b6702f5 (21 Dec), default True, False = the b6702f5 behaviour:
   `complaint_triage.P1_PENDING_REPLIES_V2` (her name, her questions and a repeat while the
   P1 message's "safe" is awaited).
@@ -2833,6 +2835,15 @@ Append here, newest first. One entry per behavioural change.
   the physical net (P2, P1 when now or injured). Wording PENDING THOMAS APPROVAL (prompt.md).
   `selfcheck_golive` 728 (the live chat, "she scolded me" both ways, not safe, unknown number,
   switch off), `selfcheck_flows` all pass; no live model, fault injection or baseline diff.
+  **Same day, the P2 safety checks restored for physical harm**
+  (`complaint_triage.COMPLAINT_P2_SAFETY_CHECKS`, default true; false = 7222625): a physical,
+  sexual or confinement complaint answering "hurt or unwell" asks Q3 "Is it safe to chat now, or
+  could someone else see this phone?", Q4 "Is the person who hurt you nearby right now?" and Q5
+  "Can you leave the house if you need to?" one at a time before the name question; the
+  four-question cap is five on that path, or Q5 was never reached. Non-physical complaints
+  (verbal, food, salary) skip them. Q3 no -> NOT-SAFE and the best time, Q5 no -> P1, as before.
+  `selfcheck_golive` 732 (hot-water chat and "she hit me" with Q3-Q5 before the name, "she
+  scolded me" without, Q3 unsafe, Q5 no, switch off), `selfcheck_flows` all pass.
 
 - **2026-12-21** - **Two fixes on 5706353 (same switches).** (1) A danger opener from an
   unknown number ("she hit me", or a P1 opener) keeps safety first; the reply after the

@@ -5442,28 +5442,49 @@ async def scenario_dec21c() -> None:
           and _ct.keyword_floor("boiling water was poured on me")[1] == "physical"
           and _ct.keyword_floor("she scalded my arm")[1] == "physical"
           and _ct.keyword_floor("she threw a party for me")[0] is None)
-    w, out = await walk([(HOT, _h("P3", "verbal")), ("yes", N), ("no", N), ("Maria", N)], contact="candidate")
+    Q3, Q4, Q5 = T.QUESTIONS["Q3"], T.QUESTIONS["Q4"], T.QUESTIONS["Q5"]
+    w, out = await walk([(HOT, _h("P3", "verbal")), ("yes", N), ("no", N), ("yes", N), ("no", N),
+                         ("yes", N), ("Maria", N)], contact="candidate")
     t = w.ticket()
     check("21 Dec c: live chat -> safety question first (no name first), ticket raised P2 physical",
           out[0][1] == SAFE_Q and not extras(out[0]) and len(w.rows) == 1
           and t["complaint_level"] == "P2" and t["captured_info"]["complaint"]["complaint_type"] == "physical")
-    check("21 Dec c: ...'yes' -> hurt or unwell; 'no' -> her name as its own message",
-          out[1][1] == HURT_Q and out[2][1] == NAME_Q and not extras(out[2]))
+    check("21 Dec c: ...'yes' -> hurt or unwell; physical harm -> Q3, Q4, Q5 one at a time, THEN her name",
+          out[1][1] == HURT_Q and out[2][1] == Q3 and out[3][1] == Q4 and out[4][1] == Q5
+          and out[5][1] == NAME_Q and not extras(out[5])
+          and t["captured_info"]["complaint"].get("safe_to_chat") == "yes")
     check("21 Dec c: ...'Maria' -> thanked; what happened skipped (described); the P2 ticket "
           "message with the reference LAST",
-          out[3][1].startswith("Thank you, Maria. I've added your name to your case.")
-          and "This sounds serious, and we have flagged your case." in out[3][1]
-          and out[3][1].rstrip().endswith(f"Your reference is {ref(w)}.")
-          and "Are you safe right now?" not in out[3][1]
-          and not any(ref(w) in x[1] for x in out[:3])
+          out[6][1].startswith("Thank you, Maria. I've added your name to your case.")
+          and "This sounds serious, and we have flagged your case." in out[6][1]
+          and out[6][1].rstrip().endswith(f"Your reference is {ref(w)}.")
+          and "Are you safe right now?" not in out[6][1]
+          and not any(ref(w) in x[1] for x in out[:6])
           and t["captured_info"]["details"]["full_name"] == "Maria")
+    # "she hit me", safe and not hurt: the three checks before the name; Q3 "no" stops triage.
+    HIT = ("she hit me", _h("P2", "physical"))
+    w, out = await walk([HIT, ("yes", N), ("no", N), ("yes", N), ("no", N), ("yes", N)], contact="candidate")
+    check("21 Dec c: 'she hit me' (safe, not hurt) -> Q3, Q4, Q5, then the name",
+          out[0][1] == SAFE_Q and out[1][1] == HURT_Q and (out[2][1], out[3][1], out[4][1]) == (Q3, Q4, Q5)
+          and out[5][1] == NAME_Q and ref(w) not in "".join(x[1] for x in out))
+    w, out = await walk([HIT, ("yes", N), ("no", N), ("someone can see my phone", N)], contact="candidate")
+    check("21 Dec c: ...Q3 'someone can see my phone' -> the NOT-SAFE handling, as before",
+          out[3][1].startswith(T.NOT_SAFE_TO_CHAT.split("{")[0]) and "999" in out[3][1])
+    w, out = await walk([HIT, ("yes", N), ("no", N), ("yes", N), ("yes", N), ("no", N)], contact="candidate")
+    check("21 Dec c: ...Q5 'no' (cannot leave) -> P1, as before",
+          "999" in out[5][1] and w.ticket()["complaint_level"] == "P1")
+    with patch.object(_ct, "COMPLAINT_P2_SAFETY_CHECKS", False):
+        w, out = await walk([HIT, ("yes", N), ("no", N)], contact="candidate")
+    check("21 Dec c: COMPLAINT_P2_SAFETY_CHECKS off -> the name straight after 'hurt or unwell' (7222625)",
+          out[2][1] == NAME_Q)
 
     # "she scolded me" -> safe -> fine -> name -> what happened -> reference last.
     SC = ("she scolded me", _h("P3", "verbal"))
     w, out = await walk([SC, ("safe", N), ("fine", N), ("Siti", N), ("she shouted at me yesterday", N)],
                         contact="candidate")
-    check("21 Dec c: 'she scolded me' -> safety first, then hurt or unwell, then the name",
-          out[0][1] == SAFE_Q and out[1][1] == HURT_Q and out[2][1] == NAME_Q)
+    check("21 Dec c: 'she scolded me' -> safety first, then hurt or unwell, then the name (Q3-Q5 skipped)",
+          out[0][1] == SAFE_Q and out[1][1] == HURT_Q and out[2][1] == NAME_Q
+          and not any(q in x[1] for x in out for q in (Q3, Q4, Q5)))
     check("21 Dec c: ...'Siti' -> thanked and asked what happened (the P3 ask)",
           out[3][1].startswith("Thank you, Siti. I'm sorry you are dealing with this.")
           and "Please tell us what happened" in out[3][1] and ref(w) not in out[3][1])

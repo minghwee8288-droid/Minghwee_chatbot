@@ -424,6 +424,12 @@ COMPLAINT_SAFETY_FIRST_ALWAYS = True
 # The police only for violence or a threat: verbal abuse alone with "hurt or unwell: yes"
 # is the 995 line (the 0e7de5e set, _ABUSE_TYPES, kept verbal in the police set).
 _POLICE_TYPES = {"physical", "sexual", "confinement", "self_harm"}
+# On the 21 Dec order, a physical-harm complaint keeps the P2 safety checks after "hurt or
+# unwell": Q3 (safe to chat), Q4 (the person nearby), Q5 (can she leave), one at a time,
+# before her name. Non-physical complaints (verbal, food, salary...) skip them. An unsafe
+# answer gets the existing handling (Q3 no -> NOT_SAFE, Q5 no -> P1). False = 7222625.
+COMPLAINT_P2_SAFETY_CHECKS = True
+_PHYSICAL_CHECK_TYPES = {"physical", "sexual", "confinement"}
 _DANGER_WORDS = re.compile(
     r"\b(?:hit|hits|hitting|push(?:ed|es|ing)?|shov\w*|threat\w*|hurt\w*|beat\w*|slap\w*|"
     r"kick\w*|punch\w*|kill\w*|knife|weapon|chok\w*|strangl\w*|burn\w*|scald\w*|threw|thrown)\b",
@@ -771,7 +777,10 @@ def question_plan(level: str | None, complaint_type: str | None) -> list[str]:
         return ["Q1"]
     if safety_first_always():
         # The 21 Dec order: safe, hurt or unwell, then her name, what happened, the
-        # reference. Q3-Q5 (safe to chat, the person nearby, can she leave) are not in it.
+        # reference. A physical-harm complaint keeps Q3-Q5 (safe to chat, the person
+        # nearby, can she leave) before the name (COMPLAINT_P2_SAFETY_CHECKS).
+        if COMPLAINT_P2_SAFETY_CHECKS and complaint_type in _PHYSICAL_CHECK_TYPES:
+            return ["Q1", "Q2", "Q3", "Q4", "Q5"]
         return ["Q1", "Q2"]
     plan = ["Q1", "Q2", "Q3"]
     if complaint_type in _ABUSE_TYPES:
@@ -781,7 +790,13 @@ def question_plan(level: str | None, complaint_type: str | None) -> list[str]:
 
 def next_question(case: dict[str, Any]) -> str | None:
     """The next question she has not answered, or None when triage is finished."""
-    if len(case.get("asked") or []) >= MAX_QUESTIONS:
+    # Thomas's cap is four questions. On the 21 Dec order a physical-harm complaint asks
+    # five (safe, hurt, chat, nearby, leave), by instruction (COMPLAINT_P2_SAFETY_CHECKS).
+    cap = MAX_QUESTIONS
+    if (COMPLAINT_P2_SAFETY_CHECKS and safety_first_always()
+            and case.get("complaint_type") in _PHYSICAL_CHECK_TYPES):
+        cap = 5
+    if len(case.get("asked") or []) >= cap:
         return None
     answers = case.get("answers") or {}
     for q in question_plan(case.get("level"), case.get("complaint_type")):
