@@ -129,6 +129,89 @@ async def _next_round_robin_agent() -> str | None:
     return None
 
 
+# Second live test, 21 Dec: complaint tickets were created Unassigned (owner "FCC pool").
+# True: each new helper complaint goes, in turn, to an active CSO who is in the portal's
+# own CSO rotation (profiles.archetype_key 'cso', cso_round_robin true, not on leave
+# today). The turn is read off our own complaint tickets - the CSO whose last complaint
+# is oldest (or who has none) is next - so nothing new is written anywhere but the
+# ticket. cb_get_next_agent is not used: its rotation (cb_round_robin_state) is the
+# sales team. False = no agent, as before. Staff can still reassign in the portal.
+COMPLAINT_ASSIGN_CSO = True
+
+
+async def _cso_profiles() -> list[dict[str, Any]]:
+    try:
+        result = await db.execute(
+            db.table("profiles")
+            .select("id, created_at, absent_from, absent_until")
+            .eq("tenant_id", settings.tenant_id)
+            .eq("archetype_key", "cso")
+            .eq("status", "active")
+            .eq("cso_round_robin", True)
+            .order("created_at")
+        )
+    except Exception:  # noqa: BLE001 - an unassigned complaint is still a complaint
+        logger.exception("CSO lookup failed")
+        return []
+    rows = result.data if isinstance(getattr(result, "data", None), list) else []
+    return rows
+
+
+async def _cso_last_assigned(profile_ids: list[str]) -> dict[str, str]:
+    """When each CSO last received a helper complaint (newest ticket first)."""
+    if not profile_ids:
+        return {}
+    try:
+        result = await db.execute(
+            db.table("cb_tickets")
+            .select("assigned_agent_id, created_at")
+            .in_("assigned_agent_id", profile_ids)
+            .eq("captured_info->>topic_key", "helper_complaint")
+            .order("created_at", desc=True)
+            .limit(500)
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("CSO rotation read failed")
+        return {}
+    last: dict[str, str] = {}
+    rows = result.data if isinstance(getattr(result, "data", None), list) else []
+    for row in rows:
+        agent = row.get("assigned_agent_id")
+        if agent and agent not in last:
+            last[agent] = str(row.get("created_at") or "")
+    return last
+
+
+def _on_leave(profile: dict[str, Any], today: str) -> bool:
+    start = str(profile.get("absent_from") or "")[:10]
+    end = str(profile.get("absent_until") or "")[:10]
+    if not start and not end:
+        return False
+    return (not start or start <= today) and (not end or today <= end)
+
+
+def pick_cso(profiles: list[dict[str, Any]], last: dict[str, str], today: str) -> str | None:
+    """The CSO whose last complaint is oldest; one who has none goes first."""
+    eligible = [p for p in profiles if p.get("id") and not _on_leave(p, today)]
+    if not eligible:
+        return None
+    order = {p["id"]: i for i, p in enumerate(eligible)}
+    return min(eligible, key=lambda p: (last.get(p["id"], ""), order[p["id"]]))["id"]
+
+
+async def next_cso_agent() -> str | None:
+    from datetime import date
+
+    profiles = await _cso_profiles()
+    if not profiles:
+        logger.warning("No active CSO in the rotation: complaint left unassigned")
+        return None
+    last = await _cso_last_assigned([p["id"] for p in profiles if p.get("id")])
+    agent = pick_cso(profiles, last, date.today().isoformat())
+    logger.info("Complaint -> CSO %s (round robin)", agent)
+    return agent
+
+
 async def resolve_agent(
     *,
     intent: str | None,

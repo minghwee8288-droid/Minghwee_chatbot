@@ -2814,6 +2814,32 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 
 Append here, newest first. One entry per behavioural change.
 
+- **2026-12-21** - **Second live test of 9a7905a: who is writing, the name after the P1
+  message, complaints to a CSO in turn.** Each behind its own switch, default true, false =
+  9a7905a. (1) `complaint_triage.COMPLAINT_ASK_WHO`: a number not in our records (no candidate
+  or employer record, no helper/employer contact type) whose complaint opener does not say who
+  is writing gets the safety question and "are you a helper (domestic worker) or an employer?"
+  in one message. Not on a P1 opener (P1 is never preceded by a question). The helper's ticket
+  waits for that one answer (held in the checkpoint), so a sender who never replies has no
+  ticket. "helper" -> the helper flow (the safety question alone if she did not answer it);
+  "employer", or an opener like "my helper hit me" -> one high-priority `dispute_assault`
+  ticket, topic `employer_report`, "Employer reports the helper hurt them", assigned by
+  `resolve_agent` (admin), the 999/995 line unless they said they are safe, no helper
+  template. (2) `complaint_triage.NAME_AFTER_P1` (bug): "she hit me" -> "no" -> P1 -> "i am not
+  safe" asked no name, because `name_next` fires only on a QUESTION turn. Her next reply after
+  the P1 message now gets the short name line once, unless the name is held. (3)
+  `assignment.COMPLAINT_ASSIGN_CSO`: complaint tickets were Unassigned. Read-only check: roles
+  are `profiles.archetype_key`; 4 active `cso`, 3 with the portal's own `cso_round_robin` flag;
+  `cb_get_next_agent` rotates only sales (`cb_round_robin_state`). So the turn is read off our
+  own complaint tickets: the eligible CSO (active, `cso_round_robin`, not on leave today) whose
+  last complaint is oldest goes next. Nothing written but the ticket's agent; no role, grant or
+  table touched. Two tickets raised at the same instant can pick the same CSO. P1 stays
+  escalated; staff can reassign. (4) Report only: a note for the portal team to show the
+  complaint type in place of "Salary Dispute". Wording PENDING THOMAS APPROVAL (prompt.md).
+  Fast task: `selfcheck_golive` 698 (24 new; every earlier scenario now runs with the three
+  switches off), `selfcheck_flows` all pass; live model on items 1-2 as intended. No fault
+  injection or full baseline diff.
+
 - **2026-12-21** - **Complaint flow order: name first, 995 for unwell-only, no repeat of
   "what happened"** (`complaint_triage.COMPLAINT_NAME_FIRST`, default true; false = before).
   Live 12:07: "my empoyer is not giving me food" -> safe? -> hungry -> hurt/unwell? -> "yes" got

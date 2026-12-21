@@ -183,6 +183,23 @@ NAME_THANKS = "Thank you, {name}. I've added your name to your case."
 # 21 Dec 2026 (complaint_triage.COMPLAINT_NAME_FIRST), PENDING THOMAS APPROVAL.
 NAME_FIRST_QUESTION = "May I know your name? It's fine to skip this if you prefer."
 UNWELL_ONLY = "If you are very unwell, please call 995 or go to your nearest hospital A&E."
+# 21 Dec 2026, second live test (complaint_triage.COMPLAINT_ASK_WHO), PENDING THOMAS APPROVAL.
+# A number not in our records: who is writing, asked with the safety question.
+ASK_WHO = (
+    "I'm so sorry to hear this. Are you safe right now? And so I can help you properly "
+    "— are you a helper (domestic worker) or an employer?"
+)
+WHO_HELPER_SAFE = "Thank you. Are you safe right now?"
+# An employer reporting that the helper hurt them: no helper templates, one urgent ticket.
+EMPLOYER_SAFETY_LINE = (
+    "If you are in danger, please call the police on 999. If you are injured, please call "
+    "an ambulance on 995."
+)
+EMPLOYER_HANDOVER = (
+    "Thank you for telling us. I've passed this to our team as urgent, and a live agent "
+    "will connect with you shortly."
+)
+EMPLOYER_REPORT_DESCRIPTION = "Employer reports the helper hurt them"
 
 # First message of a conversation: the AI disclosure, then the P4 template.
 INTRO = "Hi, I'm Claire, Ming Hwee's AI assistant."

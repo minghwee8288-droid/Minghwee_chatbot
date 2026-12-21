@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 
 P1_TICKET_SECONDS = 3.0
 TRANSLATE_SECONDS = 8.0
+# An employer's report that the helper hurt them (triage.COMPLAINT_ASK_WHO): its own topic,
+# so it is never read as a helper's complaint case.
+EMPLOYER_REPORT_TOPIC = "employer_report"
 _LATE_TASKS: set[asyncio.Task] = set()
 # A P1 ticket still being raised, so her next message waits for it, not a second one.
 _RAISING: dict[Any, asyncio.Task] = {}
@@ -162,6 +165,11 @@ def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
     if kind in {"SAFE_DESCRIBED", "P3_DESCRIBED"}:
         lead = templates.SAFE_LEAD if kind == "SAFE_DESCRIBED" else templates.P3.split("\n\n")[0]
         return f"{lead}\n\n{_text_for('WH_DONE', case, ref)}"
+    # Second live test, 21 Dec (triage.COMPLAINT_ASK_WHO).
+    if kind == "ASK_WHO":
+        return templates.ASK_WHO
+    if kind == "WHO_HELPER_Q":
+        return templates.WHO_HELPER_SAFE
     if kind == "QUESTION":
         return templates.question(
             case.get("pending"),
@@ -330,6 +338,15 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         ))
         kind = "P4_TICKET"
 
+    if kind == "EMPLOYER_HANDOVER":
+        return await _employer_handover(state, case, message, update)
+    if kind == "ASK_WHO":
+        # Who is writing is not known yet: the helper's ticket waits for her answer
+        # (an employer's report gets its own ticket instead). Held in the checkpoint.
+        text = templates.ASK_WHO
+        return {**update, "reply": await _in_her_language(text, case.get("language")),
+                "extra_replies": [], "complaint_case": case, "complaint_p4": None}
+
     # Decided before the ticket is written, so the ticket records that it was asked.
     ask_name = triage.name_due(case, kind, step.get("previous_reply"))
     if ask_name:
@@ -356,6 +373,17 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
     if name_next:
         case["name_next"] = None
         case["name_step"] = "asked"
+    # The danger path (triage.NAME_AFTER_P1): her next reply after the P1 message, whatever
+    # it says, gets the name question as its own short line, once.
+    name_after_p1 = (triage.NAME_AFTER_P1 and triage.ask_name_enabled()
+                     and step.get("previous_reply") == "P1"
+                     and kind not in {"P1", "P1_SUICIDE", "PENDING_NAME_ASK", "PENDING_NAME_SAVED",
+                                      "NAME_SAVED", "SILENT", None}
+                     and not ask_name and not name_next
+                     and not case.get("full_name") and not case.get("name_step"))
+    if name_after_p1:
+        case["name_next"] = None
+        case["name_step"] = "asked"
     if kind in {"WH_DONE", "SAFE_DESCRIBED", "P3_DESCRIBED"}:
         # The name question, or else the reference message, in this reply.
         case["ask_name_now"] = ask_name
@@ -363,10 +391,12 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
             case["ref_due"] = False
             case["ref_closing"] = True
 
+    had_ticket = bool(case.get("ticket_id"))
     ticket_id, number = await _ticket_for(state, case, kind, message)
     case["ticket_id"] = ticket_id or case.get("ticket_id")
     case["ticket_number"] = number or case.get("ticket_number")
-    new_ticket = bool(step.get("new") or kind == "P4_TICKET") and ticket_id
+    new_ticket = bool(step.get("new") or kind == "P4_TICKET"
+                      or (case.get("who_asked") and not had_ticket)) and ticket_id
     if new_ticket:
         await handover_service._log(
             state.get("conversation_id"),
@@ -420,7 +450,7 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         extra.append(await _in_her_language(
             templates.REFERENCE_ONLY.format(ref=later_ref), case.get("language")
         ))
-    if name_next:
+    if name_next or name_after_p1:
         extra.append(await _in_her_language(templates.NAME_FIRST_QUESTION, case.get("language")))
     if (ask_name and kind not in {"WH_DONE", "SAFE_DESCRIBED", "P3_DESCRIBED"}
             and not (hold_reference and kind == "P4_TICKET")):
@@ -439,6 +469,58 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         "ticket_number": number or case.get("ticket_number"),
         "handover_done": bool(ticket_id),
         "detected_contact_type": "candidate",
+    }
+
+
+async def _employer_handover(
+    state: ConversationState, case: dict[str, Any], message: str, update: dict[str, Any]
+) -> dict[str, Any]:
+    """An employer reporting that the helper hurt them (triage.COMPLAINT_ASK_WHO): one
+    urgent ticket, no helper templates, the 999/995 line unless they said they are safe."""
+    from app.services import assignment as assignment_service
+
+    agent, rule = await assignment_service.resolve_agent(
+        intent="dispute_assault", contact_type="employer",
+        conversation_id=state.get("conversation_id"),
+    )
+    captured = {
+        "topic_key": EMPLOYER_REPORT_TOPIC,
+        **ticket_service.structure_captured(
+            {"contact_type": "employer", "whatsapp_number": state.get("phone"),
+             "whatsapp_name": state.get("customer_name")},
+            detail_keys=set(),
+        ),
+        "report": {"words": [m for m in (case.get("facts_in_her_words"), message) if m][:2],
+                   "safe_status": case.get("safe_status")},
+    }
+    ticket = await ticket_service.create(
+        conversation=conversation_ref(state), service_type="dispute_assault",
+        captured_info=captured, assigned_agent_id=agent, assignment_rule=rule,
+        description=templates.EMPLOYER_REPORT_DESCRIPTION, priority="high",
+    ) or {}
+    if ticket.get("id"):
+        await handover_service._log(
+            state.get("conversation_id"), handover_service.BOT_TO_HUMAN,
+            handover_service.REASON_DISPUTE, ticket_id=ticket["id"],
+        )
+    parts = []
+    if case.get("safe_status") != "safe":
+        parts.append(templates.EMPLOYER_SAFETY_LINE)
+    parts.append(templates.EMPLOYER_HANDOVER)
+    if ticket.get("ticket_number"):
+        parts.append(f"Your reference number is {ticket['ticket_number']}.")
+    text = guards.references_as_code(" ".join(parts))
+    return {
+        **update,
+        "reply": await _in_her_language(text, case.get("language")),
+        "extra_replies": [],
+        "reply_must_send": True,
+        "complaint_case": None,
+        "complaint_p4": None,
+        "ticket_id": ticket.get("id"),
+        "ticket_number": ticket.get("ticket_number"),
+        "handover_done": bool(ticket.get("id")),
+        "detected_contact_type": "employer",
     }
 
 

@@ -16,6 +16,7 @@ from typing import Any
 
 from app.config import settings
 from app.db.supabase import db
+from app.services import assignment as assignment_service
 from app.services import ticket as ticket_service
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,9 @@ _TRIAGE_KEYS = (
 # reference message is still to come.
 _LATER_TRIAGE_KEYS = ("safety_sent", "safety_added", "wh_step", "ref_due", "ref_short", "ref_in_safety",
                       # complaint_triage.COMPLAINT_NAME_FIRST (21 Dec)
-                      "name_first", "name_next", "described", "danger")
+                      "name_first", "name_next", "described", "danger",
+                      # COMPLAINT_ASK_WHO (21 Dec, second live test): who is writing
+                      "who", "who_asked")
 TABLE = "cb_complaint_cases"
 # 18 Dec 2026 follow-up: a complaint re-graded to a safety type (physical, sexual...)
 # is stored as dispute_assault in place of dispute_salary, not beside it (CB-2026-0349
@@ -113,13 +116,17 @@ async def raise_ticket(
     # A complaint raised from a phone call (app/services/call_context.py).
     if source:
         captured["source"] = source
+    # assignment.COMPLAINT_ASSIGN_CSO: a CSO in turn; off (or none found) = no agent.
+    agent = None
+    if assignment_service.COMPLAINT_ASSIGN_CSO:
+        agent = await assignment_service.next_cso_agent()
     for attempt in range(RETRY_ATTEMPTS):
         ticket = await ticket_service.create(
             conversation=conversation,
             service_type=service_for(case.get("complaint_type")),
             captured_info=captured,
-            assigned_agent_id=None,
-            assignment_rule="round_robin",  # NOT NULL; no agent is assigned
+            assigned_agent_id=agent,
+            assignment_rule="round_robin",  # NOT NULL; with no CSO, no agent is assigned
             description=description_for(case),
             complaint_level=case.get("level"),
             priority=PRIORITY_BY_LEVEL.get(case.get("level") or "", "medium"),

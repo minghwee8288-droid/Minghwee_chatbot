@@ -4182,3 +4182,14 @@ first and "May I know your name? It's fine to skip this if you prefer." follows 
 its own line. Hunger or illness alone, very unwell: "If you are very unwell, please call 995 or
 go to your nearest hospital A&E." When she has already described the problem, "Thank you for
 telling us." replaces the "what happened" question.
+**Who is writing, the name after the P1 message** (21 Dec, second live test;
+`COMPLAINT_ASK_WHO`, `NAME_AFTER_P1`; PENDING THOMAS APPROVAL). A number not in our records
+whose complaint does not say who is writing gets one message: "I'm so sorry to hear this. Are
+you safe right now? And so I can help you properly — are you a helper (domestic worker) or an
+employer?" A helper who answers only who she is: "Thank you. Are you safe right now?" An
+employer (or an opener such as "my helper hit me"): "If you are in danger, please call the
+police on 999. If you are injured, please call an ambulance on 995." (left out when they said
+they are safe) "Thank you for telling us. I've passed this to our team as urgent, and a live
+agent will connect with you shortly. Your reference number is CB-…." On the danger path, her
+next reply after the P1 message gets "May I know your name? It's fine to skip this if you
+prefer." as its own line, once.

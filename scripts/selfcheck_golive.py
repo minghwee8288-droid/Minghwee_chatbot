@@ -1517,6 +1517,11 @@ class ComplaintWorld:
         self.assessed = 0
         self.model = _graph.build_graph(MemorySaver())
         self.thread = f"t-{id(self)}"
+        self.extra: dict = {}  # more turn payload (a candidate record, say)
+        # assignment.COMPLAINT_ASSIGN_CSO: the CSO rotation, faked (none by default).
+        self.csos: list = []
+        self.cso_last = None
+        self.cso_lookups = 0
 
     async def insert_numbered(self, table, row, *, number_field, next_number):
         saved = {**row, "id": f"id-{len(self.rows) + 1}",
@@ -1563,8 +1568,18 @@ class ComplaintWorld:
             "conversation_id": 77, "phone": CLIENT, "customer_name": "", "contact_type": self.contact,
             "matched_employer_id": self.employer_id, "blocked_topics": self.open_topics(),
             "incoming_text": text, "history_text": "\n".join(self.history), "media_items": [],
+            **self.extra,
         }
+        async def cso_profiles():
+            self.cso_lookups += 1
+            return self.csos
+
+        async def cso_last(ids):
+            return await self.cso_last(ids) if self.cso_last else {}
+
         with patch.object(_graph, "_graph", self.model), \
+                patch.object(_ct_cc.assignment_service, "_cso_profiles", new=cso_profiles), \
+                patch.object(_ct_cc.assignment_service, "_cso_last_assigned", new=cso_last), \
                 patch.object(_graph, "_classify", new=self.classify), \
                 patch.object(_ct, "_ask_model", new=ask), \
                 patch.object(_ct_cc, "db", db), patch.object(ticket_service, "db", db), \
@@ -1774,9 +1789,15 @@ async def scenario_complaint_triage():
           "after an update too",
           all(r["assigned_agent_id"] is None and r["assignment_rule"] == "round_robin" for r in rows))
     source = Path(_ct_cc.__file__).read_text(encoding="utf-8")
-    check("complaint: the complaint flow neither picks an agent nor writes the owner",
+    # 21 Dec b (assignment.COMPLAINT_ASSIGN_CSO): a helper's complaint gets its agent only
+    # from the CSO rotation, behind the switch; resolve_agent only for an employer's report.
+    node_src = Path(_ct_node.__file__).read_text(encoding="utf-8")
+    check("complaint: the complaint flow picks an agent only from the CSO rotation (switch), "
+          "never resolve_agent; the node uses resolve_agent only for an employer's report",
           "resolve_agent" not in source and source.count("assigned_agent_id") == 1
-          and "resolve_agent" not in Path(_ct_node.__file__).read_text(encoding="utf-8"))
+          and "if assignment_service.COMPLAINT_ASSIGN_CSO:" in source
+          and node_src.count("resolve_agent") == 1
+          and node_src.index("resolve_agent") > node_src.index("async def _employer_handover"))
 
     # 3. P2 physical: Q1 -> Q2 -> Q3 -> Q4 -> the template, with no question repeated.
     w = ComplaintWorld()
@@ -5214,6 +5235,146 @@ async def scenario_name_first() -> None:
           out[0][1] == f"{LEAD} Are you safe right now?" and "police on 999" in out[2][1])
 
 
+async def scenario_dec21b() -> None:
+    """Second live test, 21 Dec (on 9a7905a): who is writing, the name after the P1
+    message, complaints to a CSO in turn."""
+    from app.services import assignment as _assign
+
+    N = {"speaker": "unknown", "level": "none"}
+    T = _ct_t
+    NAME_Q = T.NAME_FIRST_QUESTION
+    LEAD = "I'm so sorry to hear this, and thank you for telling me."
+
+    async def no_kb(state):
+        return None
+
+    async def walk(turns, world=None, **kw):
+        w = world or ComplaintWorld(**kw)
+        out = []
+        with patch.object(_ct_node, "_kb_answer", new=no_kb):
+            for text, llm in turns:
+                out.append(await w.turn(text, llm))
+        return w, out
+
+    def extras(turn):
+        return turn[0].get("extra_replies") or []
+
+    check("21 Dec b: COMPLAINT_ASK_WHO, NAME_AFTER_P1, COMPLAINT_ASSIGN_CSO default to true",
+          _ct.COMPLAINT_ASK_WHO is True and _ct.NAME_AFTER_P1 is True
+          and _assign.COMPLAINT_ASSIGN_CSO is True)
+
+    # 1. Who is writing.
+    w, out = await walk([("she hit me", _h("P2", "physical"))])
+    check("21 Dec b: unknown number 'she hit me' -> ONE message: safety + helper or employer",
+          out[0][1] == T.ASK_WHO and not extras(out[0]))
+    check("21 Dec b: ...no ticket until we know who is writing", w.rows == [])
+    w, out = await walk([("she hit me", _h("P2", "physical")), ("helper", N), ("yes", N)])
+    t = w.ticket()
+    check("21 Dec b: answer 'helper' -> the safety question alone, and her complaint ticket",
+          out[1][1] == T.WHO_HELPER_SAFE and len(w.rows) == 1
+          and t["captured_info"]["topic_key"] == "helper_complaint"
+          and t["captured_info"]["triage"].get("who") == "helper")
+    check("21 Dec b: ...'yes' -> the helper flow goes on, her name as its own short line",
+          "hurt or feeling very unwell" in out[2][1] and extras(out[2]) == [NAME_Q])
+    w, out = await walk([("she hit me", _h("P2", "physical")), ("no, i am a helper", N)])
+    check("21 Dec b: 'no, i am a helper' -> read as helper AND not safe: the P1 message",
+          "999" in out[1][1] and w.ticket()["complaint_level"] == "P1")
+    w, out = await walk([("she hit me", _h("P2", "physical")), ("i am the employer", N)])
+    t = w.ticket()
+    check("21 Dec b: answer 'employer' -> one urgent handover ticket, not a helper complaint",
+          len(w.rows) == 1 and t["description"] == T.EMPLOYER_REPORT_DESCRIPTION
+          and t["priority"] == "high" and "dispute_assault" in (t["service_type"] or [])
+          and t["captured_info"]["topic_key"] == "employer_report" and not t.get("complaint_level"))
+    check("21 Dec b: ...999/995 line (safety not confirmed), handover line, the reference; "
+          "no helper template",
+          out[1][1].startswith(T.EMPLOYER_SAFETY_LINE) and T.EMPLOYER_HANDOVER in out[1][1]
+          and f"`{t['ticket_number']}`" in out[1][1] and "helper" not in out[1][1].lower()
+          and out[1][0].get("complaint_case") is None)
+    w, out = await walk([("she hit me", _h("P2", "physical")), ("yes, employer", N)])
+    check("21 Dec b: 'yes, employer' (safe) -> no 999/995 line",
+          "999" not in out[1][1] and T.EMPLOYER_HANDOVER in out[1][1])
+    w, out = await walk([("my helper hit me", _h("P2", "physical"))])
+    check("21 Dec b: 'my helper hit me' says who -> straight to the employer handover, no question",
+          T.ASK_WHO not in out[0][1] and w.ticket()["description"] == T.EMPLOYER_REPORT_DESCRIPTION)
+    w, out = await walk([("my employer hit me", _h("P2", "physical"))])
+    check("21 Dec b: 'my employer hit me' says who -> not asked, safety first as today",
+          out[0][1] == f"{LEAD} Are you safe right now?")
+    w, out = await walk([("she hit me", _h("P2", "physical"))], contact="candidate")
+    check("21 Dec b: known helper -> no who-question, straight to 'Are you safe right now?'",
+          out[0][1] == f"{LEAD} Are you safe right now?")
+
+    # 2. The name after the P1 message.
+    w, out = await walk([("she hit me", _h("P2", "physical")), ("no", N),
+                         ("i am not safe", N), ("still not safe", N)])
+    check("21 Dec b: 'she hit me' -> 'no' -> the P1 message", "999" in out[1][1])
+    check("21 Dec b: ...'i am not safe' -> the name question as its own short line",
+          extras(out[2]) == [NAME_Q] and NAME_Q not in out[2][1])
+    check("21 Dec b: ...not asked again after that",
+          NAME_Q not in out[3][1] and NAME_Q not in extras(out[3]))
+    w, out = await walk([("she is beating me now", _h("P1", "physical")), ("ok", N)], contact="candidate")
+    check("21 Dec b: a P1 opener -> her next reply gets the name line too",
+          "999" in out[0][1] and extras(out[1]) == [NAME_Q])
+    w = ComplaintWorld(contact="candidate")
+    w.extra = {"candidate_record": {"full_name": "Siti Aminah"}}
+    w, out = await walk([("she is beating me now", _h("P1", "physical")), ("ok", N)], world=w)
+    check("21 Dec b: name already known -> not asked after the P1 message",
+          not any(NAME_Q in x for x in [out[1][1], *extras(out[1])]))
+
+    # 3. Complaints to a CSO in turn.
+    csos = [{"id": "cso-a"}, {"id": "cso-b"}, {"id": "cso-c"}]
+    worlds: list = []
+
+    async def last(ids):
+        seen: dict = {}
+        for i, row in enumerate(r for w_ in worlds for r in w_.rows):
+            if row.get("assigned_agent_id") in ids:
+                seen[row["assigned_agent_id"]] = f"{i:06d}"
+        return seen
+
+    for opener, llm in (("my employer always scolds me", _h("P3", "verbal")),
+                        ("my employer slapped me", _h("P2", "physical")),
+                        ("he is beating me now", _h("P1", "physical"))):
+        w = ComplaintWorld(contact="candidate")
+        w.csos, w.cso_last = csos, last
+        worlds.append(w)
+        await walk([(opener, llm)], world=w)
+    owners = [w_.ticket()["assigned_agent_id"] for w_ in worlds]
+    check("21 Dec b: 2 complaint tickets -> 2 different CSOs, in turn (3rd -> the third CSO)",
+          owners == ["cso-a", "cso-b", "cso-c"])
+    p1 = worlds[2].ticket()
+    check("21 Dec b: ...a P1 stays escalated with its CSO",
+          p1["complaint_level"] == "P1" and p1.get("workflow_status") == "escalated")
+    check("21 Dec b: a CSO on leave today is skipped; the oldest last complaint goes next",
+          _assign.pick_cso([{"id": "a", "absent_from": "2026-12-01", "absent_until": "2026-12-31"},
+                            {"id": "b"}, {"id": "c"}], {"b": "2", "c": "1"}, "2026-12-21") == "c")
+
+    # Each switch off = today.
+    with patch.object(_ct, "COMPLAINT_ASK_WHO", False):
+        w, out = await walk([("she hit me", _h("P2", "physical"))])
+    check("21 Dec b: COMPLAINT_ASK_WHO off -> unknown 'she hit me' gets today's safety question",
+          out[0][1] == f"{LEAD} Are you safe right now?" and len(w.rows) == 1)
+    with patch.object(_ct, "NAME_AFTER_P1", False), patch.object(_ct, "COMPLAINT_ASK_WHO", False):
+        w, out = await walk([("she hit me", _h("P2", "physical")), ("no", N), ("i am not safe", N)])
+    check("21 Dec b: NAME_AFTER_P1 off -> no name line after the P1 message (the live bug)",
+          not extras(out[2]))
+    w = ComplaintWorld(contact="candidate")
+    w.csos = csos
+    with patch.object(_assign, "COMPLAINT_ASSIGN_CSO", False):
+        w, out = await walk([("my employer always scolds me", _h("P3", "verbal"))], world=w)
+    check("21 Dec b: COMPLAINT_ASSIGN_CSO off -> Unassigned as today, no CSO lookup",
+          w.ticket()["assigned_agent_id"] is None and w.cso_lookups == 0)
+
+
+@contextlib.contextmanager
+def _dec21b_off():
+    """The second 21 Dec fixes switched off: every earlier scenario describes 9a7905a."""
+    from app.services import assignment as _assign
+
+    with patch.object(_ct, "COMPLAINT_ASK_WHO", False), patch.object(_ct, "NAME_AFTER_P1", False), \
+            patch.object(_assign, "COMPLAINT_ASSIGN_CSO", False):
+        yield
+
+
 @contextlib.contextmanager
 def _followups_off():
     """The follow-ups on c1750d3 switched off: these scenarios describe c1750d3."""
@@ -5260,9 +5421,13 @@ async def main() -> int:
                      scenario_call_context, scenario_dec2026, scenario_confirm,
                      scenario_send_back_format, scenario_live_3766,
                      _as_of_c1750d3(scenario_complaint_dec18), _before_name_first(scenario_complaint_followups),
-                     _before_name_first(scenario_p1_pending), scenario_name_first):
+                     _before_name_first(scenario_p1_pending), scenario_name_first, scenario_dec21b):
         try:
-            await scenario()
+            if scenario is scenario_dec21b:
+                await scenario()
+            else:
+                with _dec21b_off():
+                    await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name
             results.append((f"{scenario.__name__} CRASHED: {type(exc).__name__}: {exc}", False))
     failed = 0

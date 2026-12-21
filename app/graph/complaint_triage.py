@@ -415,6 +415,74 @@ _DANGER_WORDS = re.compile(
 _GREETING_WORDS = {"hi", "hello", "hey", "good", "morning", "afternoon", "evening", "please", "help"}
 
 
+# Second live test, 21 Dec (on 9a7905a). True = new behaviour; False = as before.
+# COMPLAINT_ASK_WHO: a number not in our records whose opener does not say who is
+# writing is asked, with the safety question, whether they are a helper or an employer;
+# an employer reporting that the helper hurt them gets one urgent handover ticket and
+# no helper templates. The helper's ticket waits for that one answer.
+COMPLAINT_ASK_WHO = True
+# NAME_AFTER_P1: "she hit me" -> "no" -> P1 message -> "i am not safe" got no name
+# question. Her next reply after the P1 message gets it as its own short line, once.
+NAME_AFTER_P1 = True
+# The opener (or her reply) says she is the helper: "my employer...", "I am a maid".
+_SAYS_HELPER = re.compile(
+    r"\bmy\s+(?:ma'?am|madam|mdm|sir|boss|employer)\b|\bamo\s+ko\b|\bmajikan\s+saya\b"
+    r"|\bi\s*(?:am|'m)\s+(?:an?\s+|the\s+)?(?:helper|maid|domestic\s+(?:helper|worker)|fdw|dw)\b",
+    re.IGNORECASE,
+)
+# ...or the employer: "my helper hit me", "I am the employer".
+_SAYS_EMPLOYER = re.compile(
+    r"\bmy\s+(?:helper|maid|domestic\s+(?:helper|worker)|fdw)\b"
+    r"|\bi\s*(?:am|'m)\s+(?:an?\s+|the\s+)?employer\b",
+    re.IGNORECASE,
+)
+# A bare answer to "helper or employer?".
+_WORD_HELPER = re.compile(r"\b(?:helper|maid|domestic|worker|fdw|dw|pembantu|kasambahay)\b", re.IGNORECASE)
+_WORD_EMPLOYER = re.compile(r"\b(?:employer|majikan|amo)\b", re.IGNORECASE)
+# The who-part of her reply, taken out before reading safe / not safe ("i am" reads as yes).
+_WHO_PHRASE = re.compile(
+    r"\b(?:i\s*(?:am|'m)\s+)?(?:an?\s+|the\s+)?(?:helper|maid|domestic\s+(?:helper|worker)|"
+    r"domestic|worker|fdw|dw|employer|pembantu|kasambahay)\b",
+    re.IGNORECASE,
+)
+
+
+def who_in_opener(message: str) -> str | None:
+    """'helper' or 'employer' when the opener says who is writing, else None."""
+    text = message or ""
+    if _SAYS_HELPER.search(text):
+        return "helper"
+    if _SAYS_EMPLOYER.search(text):
+        return "employer"
+    return None
+
+
+def who_in_reply(message: str) -> str | None:
+    """Her answer to "helper or employer?"."""
+    said = who_in_opener(message)
+    if said:
+        return said
+    if _WORD_EMPLOYER.search(message or ""):
+        return "employer"
+    if _WORD_HELPER.search(message or ""):
+        return "helper"
+    return None
+
+
+def without_who(message: str) -> str:
+    return re.sub(r"\s+", " ", _WHO_PHRASE.sub(" ", message or "")).strip(" ,.!-")
+
+
+def known_contact(state: ConversationState) -> bool:
+    """A helper/candidate or employer in our records (or an earlier chat's lead)."""
+    if (state.get("candidate_record") or state.get("matched_candidate_id")
+            or state.get("matched_employer_id") or state.get("matched_supplier_id")):
+        return True
+    return (state.get("contact_type") or "").lower() in {
+        "candidate", "helper", "employer", "supplier", "partner",
+    }
+
+
 def in_danger(message: str) -> bool:
     """Violence, a threat, self-harm, or the P1 keyword net, in her own words."""
     level = keyword_floor(message)[0]
@@ -1212,6 +1280,26 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
             if on_record or not own_rights:
                 return None
 
+    # Her answer to "helper or employer?" (COMPLAINT_ASK_WHO). An employer is handed
+    # over; a helper goes on, the safety question asked alone if she did not answer it.
+    if case is not None and case.get("awaiting_who"):
+        who = who_in_reply(message)
+        case = {**case, "awaiting_who": None, "who": who or "unclear"}
+        rest = without_who(message)
+        answers_safety = bool(rest) and bool(
+            _yes_no(rest) or _SAFE_WORD.search(rest) or _NOT_SAFE_WORD.search(rest)
+            or keyword_floor(rest)[0]
+        )
+        if who == "employer":
+            safe = _yes_no(rest) == "yes" and not _NOT_SAFE_WORD.search(rest)
+            case["safe_status"] = "safe" if safe else "unknown"
+            return {"complaint_step": {"kind": "EMPLOYER_HANDOVER", "case": case, "message": message}}
+        if who == "helper":
+            if not answers_safety:
+                case["last_reply"] = "WHO_HELPER_Q"
+                return {"complaint_step": {"kind": "WHO_HELPER_Q", "case": case, "message": message}}
+            message = rest
+
     # Her reply to the name question: a name is saved; anything else ends the asking
     # and goes on exactly as it would have.
     if case is not None and COMPLAINT_NAME_FIRST and in_danger(message):
@@ -1296,9 +1384,18 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
                         "complaint_step": {"kind": None, "case": new_case, "message": message}}
             return {"complaint_step": {"kind": kind or "P3_ADDED", "case": new_case,
                                        "message": message, "assessment": asdict(a)}}
+    unknown_sender = COMPLAINT_ASK_WHO and not known_contact(state)
+    if unknown_sender and a.level in {"P1", "P2", "P3"} and who_in_opener(message) == "employer":
+        # "my helper hit me" from a number we do not know: the employer, handed over.
+        new_case, _ = open_case(a)
+        new_case.update(who="employer", safe_status="unknown")
+        return {"complaint_step": {"kind": "EMPLOYER_HANDOVER", "case": new_case, "message": message},
+                "complaint_p4": None}
     if a.level in {"P1", "P2", "P3"}:
         new_case, kind = open_case(a)
         note_name(new_case, message, state)
+        if NAME_AFTER_P1 and kind == "P1":
+            new_case["last_reply"] = "P1"  # her next reply gets the name line
         if COMPLAINT_NAME_FIRST:
             if describes_problem(message):
                 new_case["described"] = True
@@ -1313,6 +1410,16 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
                     new_case["name_first"] = True
                     new_case["name_step"] = "asked"
                     new_case["last_reply"] = kind = "NAME_FIRST"
+        if (unknown_sender and kind in {"QUESTION", "NAME_FIRST"} and new_case.get("pending") == "Q1"
+                and who_in_opener(message) is None):
+            # Who is writing, asked with the safety question; her name after her answer.
+            if new_case.get("name_step") == "asked" and new_case.get("name_first"):
+                new_case["name_step"] = None
+            new_case["name_first"] = None
+            if ask_name_enabled() and not new_case.get("full_name") and not new_case.get("name_step"):
+                new_case["name_next"] = True
+            new_case.update(awaiting_who=True, who_asked=True)
+            new_case["last_reply"] = kind = "ASK_WHO"
         kind = safety_once(new_case, kind, message)
         return {"complaint_step": {"kind": kind, "case": new_case, "message": message, "new": True,
                                    "assessment": asdict(a)},
