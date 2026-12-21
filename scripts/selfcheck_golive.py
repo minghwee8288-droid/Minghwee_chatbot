@@ -5402,6 +5402,139 @@ async def scenario_dec21b() -> None:
           w.ticket()["assigned_agent_id"] is None and w.cso_lookups == 0)
 
 
+async def scenario_dec21c() -> None:
+    """21 Dec, complaint order change (on 0e7de5e): safety first on every complaint, hurt
+    or unwell, then her name (+ who), then what happened, then the reference last."""
+    N = {"speaker": "unknown", "level": "none"}
+    T = _ct_t
+    LEAD = "I'm so sorry to hear this, and thank you for telling me."
+    SAFE_Q = f"{LEAD} Are you safe right now?"
+    HURT_Q = "Thank you for letting me know. Are you hurt or feeling very unwell?"
+    NAME_Q = T.NAME_V2_QUESTION
+    NAME_WHO_Q = T.NAME_V2_WHO_QUESTION
+
+    async def no_kb(state):
+        return None
+
+    async def walk(turns, world=None, **kw):
+        w = world or ComplaintWorld(**kw)
+        out = []
+        with patch.object(_ct_node, "_kb_answer", new=no_kb):
+            for text, llm in turns:
+                out.append(await w.turn(text, llm))
+        return w, out
+
+    def extras(turn):
+        return turn[0].get("extra_replies") or []
+
+    def ref(w):
+        return f"`{w.ticket()['ticket_number']}`"
+
+    check("21 Dec c: COMPLAINT_SAFETY_FIRST_ALWAYS on, COMPLAINT_NAME_FIRST off",
+          _ct.COMPLAINT_SAFETY_FIRST_ALWAYS is True and _ct.COMPLAINT_NAME_FIRST is False)
+
+    # The live 13:37 chat: hot water thrown is physical harm; safety first, never the name.
+    HOT = "i am having anxiety, my employer scolded me and threw hot water on me for no reason"
+    check("21 Dec c: 'threw hot water on me' -> the physical-harm net (P2 physical)",
+          _ct.keyword_floor(HOT)[:2] == ("P2", "physical")
+          and _ct.keyword_floor("she burned me with the iron")[1] == "physical"
+          and _ct.keyword_floor("she threw something at me")[1] == "physical"
+          and _ct.keyword_floor("boiling water was poured on me")[1] == "physical"
+          and _ct.keyword_floor("she scalded my arm")[1] == "physical"
+          and _ct.keyword_floor("she threw a party for me")[0] is None)
+    w, out = await walk([(HOT, _h("P3", "verbal")), ("yes", N), ("no", N), ("Maria", N)], contact="candidate")
+    t = w.ticket()
+    check("21 Dec c: live chat -> safety question first (no name first), ticket raised P2 physical",
+          out[0][1] == SAFE_Q and not extras(out[0]) and len(w.rows) == 1
+          and t["complaint_level"] == "P2" and t["captured_info"]["complaint"]["complaint_type"] == "physical")
+    check("21 Dec c: ...'yes' -> hurt or unwell; 'no' -> her name as its own message",
+          out[1][1] == HURT_Q and out[2][1] == NAME_Q and not extras(out[2]))
+    check("21 Dec c: ...'Maria' -> thanked; what happened skipped (described); the P2 ticket "
+          "message with the reference LAST",
+          out[3][1].startswith("Thank you, Maria. I've added your name to your case.")
+          and "This sounds serious, and we have flagged your case." in out[3][1]
+          and out[3][1].rstrip().endswith(f"Your reference is {ref(w)}.")
+          and "Are you safe right now?" not in out[3][1]
+          and not any(ref(w) in x[1] for x in out[:3])
+          and t["captured_info"]["details"]["full_name"] == "Maria")
+
+    # "she scolded me" -> safe -> fine -> name -> what happened -> reference last.
+    SC = ("she scolded me", _h("P3", "verbal"))
+    w, out = await walk([SC, ("safe", N), ("fine", N), ("Siti", N), ("she shouted at me yesterday", N)],
+                        contact="candidate")
+    check("21 Dec c: 'she scolded me' -> safety first, then hurt or unwell, then the name",
+          out[0][1] == SAFE_Q and out[1][1] == HURT_Q and out[2][1] == NAME_Q)
+    check("21 Dec c: ...'Siti' -> thanked and asked what happened (the P3 ask)",
+          out[3][1].startswith("Thank you, Siti. I'm sorry you are dealing with this.")
+          and "Please tell us what happened" in out[3][1] and ref(w) not in out[3][1])
+    check("21 Dec c: ...her account -> the ticket paragraph with the reference, last",
+          out[4][1].startswith("Thank you for telling us.")
+          and out[4][1].rstrip().endswith(f"Your reference is {ref(w)}.")
+          and w.ticket()["captured_info"]["details"]["full_name"] == "Siti")
+    w, out = await walk([SC, ("safe", N), ("fine", N), ("skip", N)], contact="candidate")
+    check("21 Dec c: ...name skipped -> straight to what happened, no reference yet",
+          "Please tell us what happened" in out[3][1] and ref(w) not in out[3][1]
+          and not w.ticket()["captured_info"].get("details", {}).get("full_name"))
+
+    # safe -> unwell -> the 995 line (no police: verbal is not violence) -> name.
+    w, out = await walk([SC, ("yes", N), ("yes", N)], contact="candidate")
+    check("21 Dec c: safe -> unwell -> the 995/A&E line, urgent P2, no 999, then the name",
+          out[2][1].startswith(T.UNWELL_ONLY) and out[2][1].endswith(NAME_Q)
+          and "999" not in out[2][1] and w.ticket()["complaint_level"] == "P2"
+          and w.ticket()["priority"] == "high")
+    w, out = await walk([("she hit me", _h("P2", "physical")), ("yes", N), ("yes", N)], contact="candidate")
+    check("21 Dec c: ...but violence + hurt -> the P1 (police) message as today",
+          "999" in out[2][1] and w.ticket()["complaint_level"] == "P1")
+
+    # not safe -> P1 + reference -> the name line on her next reply.
+    w, out = await walk([SC, ("no", N), ("i am not safe", N), ("ok", N)], contact="candidate")
+    check("21 Dec c: not safe -> the P1 message with its reference",
+          "999" in out[1][1] and ref(w) in out[1][1] and not extras(out[1]))
+    check("21 Dec c: ...next reply -> the name line, once",
+          extras(out[2]) == [T.NAME_FIRST_QUESTION] and not extras(out[3]))
+
+    # An unknown number: safety alone first, then name + who in one line after "fine".
+    w1, out1 = await walk([SC])
+    check("21 Dec c: unknown number -> the safety question alone (no who with it), ticket role unknown",
+          out1[0][1] == SAFE_Q and not extras(out1[0])
+          and w1.ticket()["description"].startswith(_ct_cc.ROLE_UNKNOWN))
+    w, out = await walk([SC, ("yes", N), ("fine", N), ("helper, Ana", N)])
+    t = w.ticket()
+    check("21 Dec c: ...no who line with the hurt question; after 'fine' name + who in ONE message",
+          not extras(out[1]) and out[2][1] == NAME_WHO_Q and not extras(out[2]))
+    check("21 Dec c: ...'helper, Ana' -> helper, Ana saved, role no longer unknown",
+          t["captured_info"]["triage"].get("who") == "helper"
+          and t["captured_info"]["details"].get("full_name") == "Ana"
+          and not t["description"].startswith(_ct_cc.ROLE_UNKNOWN))
+    w, out = await walk([SC, ("yes", N), ("fine", N), ("i am the employer", N)])
+    check("21 Dec c: ...'employer' -> the same ticket becomes the employer's report",
+          len(w.rows) == 1 and w.ticket()["description"] == T.EMPLOYER_REPORT_DESCRIPTION)
+    w, out = await walk([SC, ("no", N), ("not safe", N)])
+    check("21 Dec c: unknown number, not safe -> P1, then who + name on the next reply, as built",
+          "999" in out[1][1] and extras(out[2]) == [T.ASK_WHO_NAME_LINE])
+
+    # A P1 opener still goes straight to the P1 message (never preceded by a question).
+    w, out = await walk([("she is beating me now", _h("P1", "physical"))], contact="candidate")
+    check("21 Dec c: a P1 opener -> the P1 message at once", "999" in out[0][1])
+
+    # Switch off = 0e7de5e: the name first on a complaint with no danger in it.
+    with _dec21c_off():
+        w, out = await walk([SC], contact="candidate")
+        w2, out2 = await walk([(HOT, _h("P3", "verbal"))], contact="candidate")
+    check("21 Dec c: switch off -> 'she scolded me' gets the name first (0e7de5e)",
+          out[0][1] == f"{LEAD} {T.NAME_FIRST_QUESTION}")
+    check("21 Dec c: ...and the hot-water chat is still physical, so safety first, under either",
+          out2[0][1] == SAFE_Q)
+
+
+@contextlib.contextmanager
+def _dec21c_off():
+    """The 21 Dec order change switched off: every earlier scenario describes 0e7de5e."""
+    with patch.object(_ct, "COMPLAINT_SAFETY_FIRST_ALWAYS", False), \
+            patch.object(_ct, "COMPLAINT_NAME_FIRST", True):
+        yield
+
+
 @contextlib.contextmanager
 def _dec21b_off():
     """The second 21 Dec fixes switched off: every earlier scenario describes 9a7905a."""
@@ -5458,12 +5591,16 @@ async def main() -> int:
                      scenario_call_context, scenario_dec2026, scenario_confirm,
                      scenario_send_back_format, scenario_live_3766,
                      _as_of_c1750d3(scenario_complaint_dec18), _before_name_first(scenario_complaint_followups),
-                     _before_name_first(scenario_p1_pending), scenario_name_first, scenario_dec21b):
+                     _before_name_first(scenario_p1_pending), scenario_name_first, scenario_dec21b,
+                     scenario_dec21c):
         try:
-            if scenario is scenario_dec21b:
+            if scenario is scenario_dec21c:
                 await scenario()
+            elif scenario is scenario_dec21b:
+                with _dec21c_off():
+                    await scenario()
             else:
-                with _dec21b_off():
+                with _dec21c_off(), _dec21b_off():
                     await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name
             results.append((f"{scenario.__name__} CRASHED: {type(exc).__name__}: {exc}", False))

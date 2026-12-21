@@ -77,7 +77,13 @@ _INJURED_NOW = re.compile(r"\bbleeding\b|\bunconscious\b|\bberdarah\b|\bdumudugo
 _PHYSICAL = re.compile(
     r"\b(?:beat|beats|beating|beaten|hit|hits|hitting|slap|slaps|slapped|slapping|kick|kicks|"
     r"kicked|punch|punched|burn|burns|burned|burnt)\s+me\b|\bbeat(?:en)?\s+(?:me\s+)?up\b"
-    r"|\bsinaktan\b|\bbinugbog\b|\bsinampal\b|\bdipukul\b|\bditampar\b",
+    r"|\bsinaktan\b|\bbinugbog\b|\bsinampal\b|\bdipukul\b|\bditampar\b"
+    # Live 21 Dec 13:37: "threw hot water on me" was not read as physical harm. Burns,
+    # scalding, and anything thrown, poured or splashed at or on her.
+    r"|\bscald\w*\b|\bburn(?:ed|t|s|ing)?\s+(?:me|my\s+\w+)\b"
+    r"|\b(?:hot|boiling)\s+(?:water|oil|soup|tea|coffee)\b[^.!?]{0,30}\b(?:on|at|over|onto)\s+me\b"
+    r"|\b(?:threw|throw|throws|throwing|thrown|pour(?:ed|s|ing)?|splash(?:ed|es|ing)?)\b"
+    r"[^.!?]{0,40}\b(?:at|on|over|onto|towards?)\s+me\b",
     re.IGNORECASE,
 )
 _SEXUAL = re.compile(r"\btouch(?:ed|es|ing)\s+me\b|\bpelecehan\b", re.IGNORECASE)
@@ -406,12 +412,33 @@ _NAME_FRAGMENT = re.compile(r"^\W*(?:do|did|don'?t|you|u|know|have|really|so)\b[
 # she had said it. True: the name first on a complaint with no danger in it (safety first,
 # then the name, when there is); hunger or illness alone + "unwell: yes" is the 995 line and
 # an urgent P2; no "what happened" once she has described it. False = as before.
-COMPLAINT_NAME_FIRST = True
+COMPLAINT_NAME_FIRST = False  # replaced by COMPLAINT_SAFETY_FIRST_ALWAYS, 21 Dec (below)
+# 21 Dec 2026, complaint order change (on 0e7de5e). Safety first on EVERY complaint: sympathy
+# + "Are you safe right now?", never the name first. Not safe -> the P1 message, her next
+# reply the name line (+ who, for an unknown number), as built. Safe -> "Are you hurt or
+# feeling unwell?" (hurt or unwell: the 995/A&E line and an urgent P2, the police only on
+# violence or a threat), then her name (+ who, same message), then what happened (skipped
+# once described), then the ticket message with the reference LAST. The ticket is still
+# raised on her first message. False, with COMPLAINT_NAME_FIRST True, = 0e7de5e exactly.
+COMPLAINT_SAFETY_FIRST_ALWAYS = True
+# The police only for violence or a threat: verbal abuse alone with "hurt or unwell: yes"
+# is the 995 line (the 0e7de5e set, _ABUSE_TYPES, kept verbal in the police set).
+_POLICE_TYPES = {"physical", "sexual", "confinement", "self_harm"}
 _DANGER_WORDS = re.compile(
     r"\b(?:hit|hits|hitting|push(?:ed|es|ing)?|shov\w*|threat\w*|hurt\w*|beat\w*|slap\w*|"
-    r"kick\w*|punch\w*|kill\w*|knife|weapon|chok\w*|strangl\w*)\b",
+    r"kick\w*|punch\w*|kill\w*|knife|weapon|chok\w*|strangl\w*|burn\w*|scald\w*|threw|thrown)\b",
     re.IGNORECASE,
 )
+
+
+def safety_first_always() -> bool:
+    return bool(COMPLAINT_SAFETY_FIRST_ALWAYS)
+
+
+def _order_v2() -> bool:
+    """What the two 21 Dec orders share: the danger flag, the 995 line for hunger or
+    illness alone, and no "what happened" once she has described it."""
+    return bool(COMPLAINT_NAME_FIRST or COMPLAINT_SAFETY_FIRST_ALWAYS)
 _GREETING_WORDS = {"hi", "hello", "hey", "good", "morning", "afternoon", "evening", "please", "help"}
 
 
@@ -497,7 +524,30 @@ def describes_problem(message: str) -> bool:
 
 def _unwell_only(case: dict[str, Any]) -> bool:
     """Hunger or illness, with no violence or threat anywhere on the case."""
-    return not case.get("danger") and case.get("complaint_type") not in _ABUSE_TYPES | {"self_harm"}
+    police = _POLICE_TYPES if safety_first_always() else _ABUSE_TYPES | {"self_harm"}
+    return not case.get("danger") and case.get("complaint_type") not in police
+
+
+def _name_or_close_v2(case: dict[str, Any]) -> str:
+    """Triage is done (COMPLAINT_SAFETY_FIRST_ALWAYS): her name as its own message, else
+    what happened, else the ticket message. The reference goes last."""
+    case["close_v2"] = True
+    if not reference_shown_in_safety(case):
+        case["ref_due"] = True
+    if ask_name_enabled() and not case.get("full_name") and not case.get("name_step"):
+        case["name_step"] = "asked"
+        case["name_v2"] = True
+        return "ASK_NAME_V2"
+    return _wh_or_close_v2(case)
+
+
+def _wh_or_close_v2(case: dict[str, Any]) -> str:
+    """After her name (or with it known): what happened, unless she has told us."""
+    if case.get("described") and what_happened_due(case):
+        return _described_done(case, "REF_CLOSE")
+    if what_happened_due(case):
+        return _ask_what_happened(case, "P3_ASK" if case.get("level") == "P3" else "ASK_WH")
+    return "REF_CLOSE"
 
 
 def _described_done(case: dict[str, Any], kind: str) -> str:
@@ -674,7 +724,7 @@ def _after_safe(case: dict[str, Any]) -> str:
     """What follows her saying she is safe."""
     if SUICIDE_NO_WHAT_HAPPENED and case.get("complaint_type") == "self_harm":
         return "FOLLOW_SAFE"  # the suicide path as before c1750d3
-    if COMPLAINT_NAME_FIRST and case.get("described") and what_happened_due(case):
+    if _order_v2() and case.get("described") and what_happened_due(case):
         return _described_done(case, "SAFE_DESCRIBED")
     if what_happened_due(case):
         return _ask_what_happened(case, "SAFE_ASK_WH")
@@ -712,12 +762,17 @@ def _yes_no(message: str) -> str | None:
 def question_plan(level: str | None, complaint_type: str | None) -> list[str]:
     """Which questions a level asks, in order. P4 and P1 ask none."""
     if level == "P3":
-        return ["Q1"]
+        # Safety first always: "hurt or unwell?" on every complaint after "safe".
+        return ["Q1", "Q2"] if safety_first_always() else ["Q1"]
     if level != "P2":
         return []
     # The sleep template asks about being unwell or unsafe itself.
     if complaint_type == "overwork":
         return ["Q1"]
+    if safety_first_always():
+        # The 21 Dec order: safe, hurt or unwell, then her name, what happened, the
+        # reference. Q3-Q5 (safe to chat, the person nearby, can she leave) are not in it.
+        return ["Q1", "Q2"]
     plan = ["Q1", "Q2", "Q3"]
     if complaint_type in _ABUSE_TYPES:
         plan += ["Q4", "Q5"]
@@ -734,7 +789,7 @@ def next_question(case: dict[str, Any]) -> str | None:
             continue
         if q == "Q6" and case.get("facts_complete"):
             continue
-        if q == "Q6" and COMPLAINT_NAME_FIRST and case.get("described"):
+        if q == "Q6" and _order_v2() and case.get("described"):
             continue
         return q
     return None
@@ -807,6 +862,9 @@ def _finish_triage(case: dict[str, Any]) -> str:
     asked = case.get("asked") or []
     if case.get("level") in {"P3", "P4"}:
         case["awaiting"] = None
+        if safety_first_always() and case.get("level") == "P3":
+            # Her name, then what happened, then the ticket paragraph with the reference.
+            return _name_or_close_v2(case)
         if REFERENCE_LAST and case.get("level") == "P3":
             # The template up to its ask; the ticket paragraph goes last. (A P4 case is
             # a question the records did not answer: P4_TICKET, as before.)
@@ -817,6 +875,9 @@ def _finish_triage(case: dict[str, Any]) -> str:
     if case.get("complaint_type") == "overwork":
         case["awaiting"] = "sleep_check"
         return "P2_SLEEP"
+    if safety_first_always():
+        # The P2 template is the ticket message, and goes last.
+        return _name_or_close_v2(case)
     case["awaiting"] = "safe_yesno" if "Q1" not in asked else None
     return "P2_GENERAL"
 
@@ -1003,7 +1064,7 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
 
     if pending:
         outcome = _apply_answer(case, pending, message, a)
-        if (COMPLAINT_NAME_FIRST and outcome == "p1" and pending == "Q2"
+        if (_order_v2() and outcome == "p1" and pending == "Q2"
                 and _unwell_only(case) and not in_danger(message)):
             # Hunger or illness alone, and very unwell: the 995 line and an urgent P2,
             # not the police message (live 21 Dec).
@@ -1013,6 +1074,9 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
             if rank(case.get("level")) < rank("P2"):
                 _raise_level(case, "P2", "very unwell")
             a = replace(a, level=None if a.level == "P1" else a.level, p1_signs=[])
+            if safety_first_always():
+                # "Then continue": her name next, not the P2 chat questions.
+                return case, _finish_triage(case)
         if outcome == "p1":
             return case, _go_p1(case, f"answer to {pending}")
         if outcome == "not_safe_chat":
@@ -1294,7 +1358,11 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
             safe = _yes_no(rest) == "yes" and not _NOT_SAFE_WORD.search(rest)
             case["safe_status"] = "safe" if safe else "unknown"
             return {"complaint_step": {"kind": "EMPLOYER_HANDOVER", "case": case, "message": message}}
-        if who == "helper":
+        if case.get("name_v2"):
+            # Asked with her name (COMPLAINT_SAFETY_FIRST_ALWAYS): the rest of her reply
+            # is read as the name's answer below.
+            message = rest
+        elif who == "helper":
             if case.get("who_line"):
                 # Asked after the safety reply (a danger opener): her name may be in it too.
                 if not rest or not (answers_safety or reply_name(rest)):
@@ -1309,8 +1377,52 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
 
     # Her reply to the name question: a name is saved; anything else ends the asking
     # and goes on exactly as it would have.
-    if case is not None and COMPLAINT_NAME_FIRST and in_danger(message):
+    if case is not None and _order_v2() and in_danger(message):
         case = {**case, "danger": True}
+    # Her reply to the name question asked after triage (COMPLAINT_SAFETY_FIRST_ALWAYS):
+    # the name saved or skipped, then what happened (unless told), then the reference.
+    if (case is not None and safety_first_always() and case.get("name_v2")
+            and case.get("name_step") == "asked"):
+        name = reply_name(message)
+        saved = {**case, "name_v2": None, "name_step": "given" if name else "declined"}
+        assessment = None
+        p1_instead = False
+        if name:
+            saved["full_name"] = name
+        elif _NOT_SAFE_WORD.search(message or ""):
+            saved["safe_status"] = "not_safe"
+            saved["urgent"] = True
+            kind = _go_p1(saved, "not safe, after the name question")
+            saved["last_reply"] = kind
+            return {"complaint_step": {"kind": kind, "case": saved, "message": message}}
+        elif message.strip():
+            a = await assess(message, state.get("history_text") or "", None)
+            assessment = asdict(a)
+            if a.level == "P1" or keyword_floor(message)[0] == "P1":
+                p1_instead = True  # a P1 sign in her reply: the usual path, to the P1 message
+            else:
+                _absorb(saved, a)
+                if rank(a.level) > rank(saved.get("level")):
+                    _raise_level(saved, a.level, "; ".join(a.p1_signs) or "re-assessed")
+                    if a.complaint_type:
+                        saved["complaint_type"] = a.complaint_type
+                if describes_problem(message):
+                    saved["described"] = True
+        if p1_instead:
+            case = saved
+        else:
+            kind = _wh_or_close_v2(saved)
+            if kind in {"P3_ASK", "ASK_WH"}:
+                kind = "NAME_THEN_WH"
+            elif kind == "REF_CLOSE":
+                saved["ref_due"] = False
+                if name:
+                    kind, saved["ref_closing"] = "NAME_SAVED", True
+            saved["last_reply"] = kind
+            step = {"kind": kind, "case": saved, "message": state.get("incoming_text") or message}
+            if assessment:
+                step["assessment"] = assessment
+            return {"complaint_step": step}
     if (case is not None and COMPLAINT_NAME_FIRST and ask_name_enabled()
             and case.get("name_step") == "asked" and case.get("stage") == "triage"
             and case.get("pending") and not in_danger(message)):
@@ -1366,7 +1478,7 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
         previous_reply = case.get("last_reply")
         new_case, kind = advance(case, a, message)
         note_name(new_case, message, state)
-        if COMPLAINT_NAME_FIRST and describes_problem(message):
+        if _order_v2() and describes_problem(message):
             new_case["described"] = True
         kind = _finish_kind(new_case, kind, message)
         if kind == "SILENT":
@@ -1403,14 +1515,14 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
         note_name(new_case, message, state)
         if NAME_AFTER_P1 and kind == "P1":
             new_case["last_reply"] = "P1"  # her next reply gets the name line
-        if COMPLAINT_NAME_FIRST:
+        if _order_v2():
             if describes_problem(message):
                 new_case["described"] = True
             danger = in_danger(message)
             if danger:
                 new_case["danger"] = True
-            if (kind == "QUESTION" and ask_name_enabled() and not new_case.get("full_name")
-                    and not new_case.get("name_step")):
+            if (COMPLAINT_NAME_FIRST and kind == "QUESTION" and ask_name_enabled()
+                    and not new_case.get("full_name") and not new_case.get("name_step")):
                 if danger:
                     new_case["name_next"] = True  # after her answer to the safety question
                 else:
@@ -1418,7 +1530,9 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
                     new_case["name_step"] = "asked"
                     new_case["last_reply"] = kind = "NAME_FIRST"
         danger_opener = kind == "P1" or bool(new_case.get("danger")) or in_danger(message)
-        if unknown_sender and who_in_opener(message) is None and danger_opener:
+        if unknown_sender and who_in_opener(message) is None and (danger_opener or safety_first_always()):
+            # Safety first (always, under COMPLAINT_SAFETY_FIRST_ALWAYS); who is writing (and
+            # her name) after: on her next reply after a P1 message, else with the name.
             # Safety first; who is writing (and her name) as its own line on her next reply.
             new_case["name_first"] = None
             new_case["name_next"] = None

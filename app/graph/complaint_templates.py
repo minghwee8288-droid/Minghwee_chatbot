@@ -204,6 +204,12 @@ EMPLOYER_HANDOVER = (
     "will connect with you shortly."
 )
 EMPLOYER_REPORT_DESCRIPTION = "Employer reports the helper hurt them"
+# 21 Dec 2026, complaint order change (complaint_triage.COMPLAINT_SAFETY_FIRST_ALWAYS),
+# PENDING THOMAS APPROVAL: after the safety and hurt questions, her name (and who is
+# writing, for a number we do not know) as its own message, then what happened.
+NAME_V2_LEAD = "Thank you."
+NAME_V2_QUESTION = f"{NAME_V2_LEAD} {NAME_FIRST_QUESTION}"
+NAME_V2_WHO_QUESTION = f"{NAME_V2_LEAD} {ASK_WHO_NAME_LINE}"
 
 # First message of a conversation: the AI disclosure, then the P4 template.
 INTRO = "Hi, I'm Claire, Ming Hwee's AI assistant."

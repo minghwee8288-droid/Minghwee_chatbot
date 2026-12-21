@@ -89,6 +89,18 @@ def honest_answer(message: str) -> str | None:
     return None
 
 
+def _close_text(case: dict[str, Any], ref: str | None) -> str:
+    """The ticket message that goes last. Under COMPLAINT_SAFETY_FIRST_ALWAYS a P2 case
+    closes on Thomas's P2 template (its safety questions already asked); otherwise, and
+    for P3, the ticket paragraph as before."""
+    high = case.get("level") in {"P1", "P2"}
+    if (case.get("close_v2") and case.get("level") == "P2"
+            and case.get("complaint_type") != "overwork"):
+        asked = case.get("asked") or []
+        return templates.p2_general(ref, asked_safe=True, asked_chat="Q3" in asked)
+    return templates.reference_close(ref, high=high, short=bool(case.get("ref_short")))
+
+
 def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
     asked = case.get("asked") or []
     if kind == "P1":
@@ -132,7 +144,7 @@ def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
     if kind == "NAME_SAVED":
         thanks = templates.NAME_THANKS.format(name=case.get("full_name") or "")
         if case.get("ref_closing"):
-            return f"{thanks}\n\n{templates.reference_close(ref, high=high, short=bool(case.get('ref_short')))}"
+            return f"{thanks}\n\n{_close_text(case, ref)}"
         return thanks
     # 18 Dec 2026 (complaint_triage.SAFETY_TEMPLATE_ONCE, REFERENCE_LAST, ASK_WHAT_HAPPENED).
     if kind in {"SAFETY_ADDED", "NOT_SAFE_SHORT"}:
@@ -148,13 +160,23 @@ def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
     if kind == "ASK_WH":
         return f"{templates.ASK_WH_LEAD} {templates.WHAT_HAPPENED}"
     if kind == "REF_CLOSE":
-        return templates.reference_close(ref, high=high, short=bool(case.get('ref_short')))
+        return _close_text(case, ref)
     if kind == "WH_DONE":
         if case.get("ask_name_now"):
             return f"{templates.THANKS_FOR_TELLING} {templates.NAME_QUESTION}"
         if case.get("ref_closing"):
-            return f"{templates.THANKS_FOR_TELLING}\n\n{templates.reference_close(ref, high=high, short=bool(case.get('ref_short')))}"
+            return f"{templates.THANKS_FOR_TELLING}\n\n{_close_text(case, ref)}"
         return templates.follow_up(templates.FOLLOW_OTHER if high else templates.P3_ADDED, ref)
+    # 21 Dec 2026, complaint order change (triage.COMPLAINT_SAFETY_FIRST_ALWAYS): her name
+    # (and who is writing) after the safety and hurt questions; what happened after it.
+    if kind == "ASK_NAME_V2":
+        return templates.NAME_V2_WHO_QUESTION if case.get("who_with_name") else templates.NAME_V2_QUESTION
+    if kind == "NAME_THEN_WH":
+        name = case.get("full_name")
+        lead = f"Thank you, {name}." if name else templates.NAME_V2_LEAD
+        if case.get("level") == "P3":
+            return f"{lead} {templates.p3_first(case.get('complaint_type'), triage.rest_day_span(case))}"
+        return f"{lead} {templates.WHAT_HAPPENED}"
     # 21 Dec 2026 (triage.COMPLAINT_NAME_FIRST).
     if kind == "NAME_FIRST":
         return f"{templates.FIRST_QUESTION_LEAD} {templates.NAME_FIRST_QUESTION}"
@@ -351,7 +373,16 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
     # Never stacked on the emergency template itself: the reply after it.
     who_line = bool(case.get("who_next") and not step.get("new") and kind
                     and kind not in {"SILENT", "P1", "P1_SUICIDE"})
+    if who_line and triage.safety_first_always() and case.get("level") != "P1":
+        # Safety first always: who is writing goes with her name (ASK_NAME_V2), unless
+        # the case went to P1, where her next reply after that message carries it.
+        who_line = False
     who_line_text = None
+    if kind == "ASK_NAME_V2" and case.get("who_next"):
+        case["who_next"] = None
+        case["who_line"] = True
+        case["awaiting_who"] = True
+        case["who_with_name"] = True
     if who_line:
         case["who_next"] = None
         case["who_line"] = True
@@ -448,7 +479,7 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
     if case.get("unwell_line"):
         # Hunger or illness alone, very unwell: the 995 line, not the police message.
         text = f"{templates.UNWELL_ONLY}\n\n{text}" if text else templates.UNWELL_ONLY
-    for transient in ("ask_name_now", "ref_closing", "pending_danger", "unwell_line"):
+    for transient in ("ask_name_now", "ref_closing", "pending_danger", "unwell_line", "who_with_name"):
         case.pop(transient, None)
     if triage.P1_PENDING_REPLIES_V2:
         # Never the identical line twice in a row while "safe" is awaited: the second

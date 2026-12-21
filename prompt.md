@@ -4200,3 +4200,24 @@ employer? And may I know your name? It's fine to skip this." (the name part only
 hold it; PENDING THOMAS APPROVAL). A helper who answers only "helper" gets "Thank you." and the
 question still open. Until the sender says, the ticket reads "Role unknown — sender didn't say
 helper or employer".
+
+**Complaint order change** (21 Dec, on 0e7de5e; `COMPLAINT_SAFETY_FIRST_ALWAYS`, which replaces
+`COMPLAINT_NAME_FIRST`; PENDING THOMAS APPROVAL). Every complaint opens with the safety question,
+never the name: "I'm so sorry to hear this, and thank you for telling me. Are you safe right now?"
+Not safe: the P1 message with the reference, then the name line (and who is writing, for an
+unknown number) on her next reply, as above. Safe: "Thank you for letting me know. Are you hurt
+or feeling very unwell?" Hurt or unwell: "If you are very unwell, please call 995 or go to your
+nearest hospital A&E." before the next message (an urgent P2; the police message only where there
+was violence or a threat). Then, as its own message: "Thank you. May I know your name? It's fine
+to skip this if you prefer." or, for a number we do not know, "Thank you. So I can help you
+properly — are you a helper (domestic worker) or an employer? And may I know your name? It's fine
+to skip this." (skipped when the name is held). Then "Thank you, <Name>." (or "Thank you.") with
+the what-happened ask (the P3 template's first paragraph, or "Please tell us what happened. If you
+have messages, photos, or payment records, and it is safe to keep them, please keep them."),
+skipped when she has already described it. Last, after her account: "Thank you for telling us."
+and the ticket message with the reference: for a P3 "We have issued a ticket. The next available
+Family Care Consultant will reach out to you during the next working day. Your reference is
+CB-…."; for a P2 Thomas's P2 template ("Thank you for telling us. This sounds serious, and we have
+flagged your case. … Your reference is CB-….") with its safety questions, already asked, left out.
+The ticket is still raised on her first message. The P2 chat questions (is it safe to chat, is the
+person nearby, can you leave) are not asked under this order.

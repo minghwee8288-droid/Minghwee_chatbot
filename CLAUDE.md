@@ -1263,6 +1263,8 @@ Easy to get wrong:
   Verified: all five off = the c1750d3 complaint replays (timestamps masked).
   The P1 decision of 18 Dec, default True, False = the d1a8458 behaviour:
   `complaint_triage.P1_REFERENCE_ONCE` (the reference only in the P1 message).
+  The complaint order change of 21 Dec: `complaint_triage.COMPLAINT_SAFETY_FIRST_ALWAYS`
+  (default True; False, with `COMPLAINT_NAME_FIRST` True, = 0e7de5e).
   The live test of b6702f5 (21 Dec), default True, False = the b6702f5 behaviour:
   `complaint_triage.P1_PENDING_REPLIES_V2` (her name, her questions and a repeat while the
   P1 message's "safe" is awaited).
@@ -2813,6 +2815,24 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-21** - **Complaint order change: safety first on every complaint**
+  (`complaint_triage.COMPLAINT_SAFETY_FIRST_ALWAYS`, default true; it replaces
+  `COMPLAINT_NAME_FIRST`, now false; the switch off with NAME_FIRST back on = 0e7de5e). Every
+  complaint: sympathy + "Are you safe right now?", never the name first. Not safe -> the P1
+  message with the reference, her next reply the name line (+ who, for an unknown number), as
+  built. Safe -> "Are you hurt or feeling very unwell?"; hurt or unwell -> the 995/A&E line and
+  an urgent P2 (the police message only for violence or a threat; verbal abuse alone is not), then
+  on. Then her name as its own message (+ "are you a helper or an employer?" in the same message
+  for an unknown number; skipped when held), then what happened (skipped once described), then
+  the ticket message with the reference LAST (P3: the ticket paragraph; P2: Thomas's P2 template
+  with its asked questions left out). The ticket is still raised on her first message. Under this
+  order the P2 chat questions Q3-Q5 are not asked; a P1 opener still gets the P1 message at
+  once. Also: live 21 Dec 13:37 "threw hot water on me" was not read as physical harm (got the
+  name first): burns, scalding, hot water and anything thrown, poured or splashed at her are in
+  the physical net (P2, P1 when now or injured). Wording PENDING THOMAS APPROVAL (prompt.md).
+  `selfcheck_golive` 728 (the live chat, "she scolded me" both ways, not safe, unknown number,
+  switch off), `selfcheck_flows` all pass; no live model, fault injection or baseline diff.
 
 - **2026-12-21** - **Two fixes on 5706353 (same switches).** (1) A danger opener from an
   unknown number ("she hit me", or a P1 opener) keeps safety first; the reply after the

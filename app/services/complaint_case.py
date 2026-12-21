@@ -46,7 +46,9 @@ _LATER_TRIAGE_KEYS = ("safety_sent", "safety_added", "wh_step", "ref_due", "ref_
                       # complaint_triage.COMPLAINT_NAME_FIRST (21 Dec)
                       "name_first", "name_next", "described", "danger",
                       # COMPLAINT_ASK_WHO (21 Dec, second live test): who is writing
-                      "who", "who_asked", "who_next", "who_line", "awaiting_who")
+                      "who", "who_asked", "who_next", "who_line", "awaiting_who",
+                      # COMPLAINT_SAFETY_FIRST_ALWAYS (21 Dec, order change)
+                      "name_v2", "close_v2")
 TABLE = "cb_complaint_cases"
 # 18 Dec 2026 follow-up: a complaint re-graded to a safety type (physical, sexual...)
 # is stored as dispute_assault in place of dispute_salary, not beside it (CB-2026-0349
