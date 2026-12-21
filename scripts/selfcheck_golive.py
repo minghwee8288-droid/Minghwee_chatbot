@@ -5142,6 +5142,78 @@ async def scenario_p1_pending() -> None:
           out[2][1].startswith("Thank you, we have added this to your case") and out[3][1] == out[2][1])
 
 
+async def scenario_name_first() -> None:
+    """Live 21 Dec (12:07): the complaint flow's order (COMPLAINT_NAME_FIRST)."""
+    N = {"speaker": "helper", "level": "none"}
+    T = _ct_t
+    NAME_Q = "May I know your name? It's fine to skip this if you prefer."
+    LEAD = "I'm so sorry to hear this, and thank you for telling me."
+
+    async def no_kb(state):
+        return None
+
+    async def walk(turns):
+        w = ComplaintWorld()
+        out = []
+        with patch.object(_ct_node, "_kb_answer", new=no_kb):
+            for text, llm in turns:
+                out.append(await w.turn(text, llm))
+        return w, out
+
+    def every(out):
+        return [t for r, x in out for t in [x, *(r.get("extra_replies") or [])]]
+
+    check("name first: COMPLAINT_NAME_FIRST defaults to true", _ct.COMPLAINT_NAME_FIRST is True)
+    food = [("my empoyer is not giving me food", _h("P3", "food")), ("Maria", N),
+            ("yes but i am hungry i don't have money also", _h("P2", "food")), ("yes", N), ("yes", N)]
+    w, out = await walk(food)
+    t = w.ticket()
+    check("name first: food chat -> empathy + the name question first, no safety question yet",
+          out[0][1] == f"{LEAD} {NAME_Q}")
+    check("name first: 'Maria' -> saved, then the safety question",
+          out[1][1] == "Thank you, Maria. Are you safe right now?"
+          and t["captured_info"]["details"]["full_name"] == "Maria")
+    check("name first: hungry + 'unwell: yes' -> the 995 line, no police message, urgent P2",
+          out[3][1].startswith(T.UNWELL_ONLY) and "police" not in out[3][1].lower()
+          and t["complaint_level"] == "P2" and t["priority"] == "high")
+    check("name first: food chat -> no police message anywhere, and no 'what happened' "
+          "(she had said it)",
+          not any("police" in x.lower() for x in every(out))
+          and not any(T.WHAT_HAPPENED in x for x in every(out)) and "Q6" not in str(out[4][1]))
+    check("name first: food chat -> the reference once, as before",
+          sum(x.count(f"`{t['ticket_number']}`") for x in every(out)) == 1)
+
+    w, out = await walk([("my employer always scolds me", _h("P3", "verbal")), ("Ana", N),
+                         ("yes", N), ("she says I am lazy", N)])
+    check("name first: scolding -> name first, then safety, then (not described yet) what happened",
+          out[0][1] == f"{LEAD} {NAME_Q}" and out[1][1] == "Thank you, Ana. Are you safe right now?"
+          and T.WHAT_HAPPENED in out[2][1] and out[3][1].startswith(T.THANKS_FOR_TELLING))
+
+    w, out = await walk([("she hit me", _h("P2", "physical")), ("yes", N), ("Siti", N), ("no", N)])
+    check("name first: 'she hit me' -> safety first, no name question with it",
+          out[0][1] == f"{LEAD} Are you safe right now?" and not out[0][0].get("extra_replies"))
+    check("name first: ...her answer -> the next question, and the name as its own short line",
+          out[1][0].get("extra_replies") == [NAME_Q])
+    check("name first: ...'Siti' -> saved, and the question still open asked again",
+          out[2][1] == "Thank you, Siti. Are you hurt or feeling very unwell?"
+          and w.ticket()["captured_info"]["details"]["full_name"] == "Siti"
+          and not any(T.NAME_QUESTION in x or NAME_Q in x for x in every(out[3:])))
+
+    w, out = await walk([("My employer shouts at me every day and calls me stupid in front of her friends",
+                          _h("P3", "verbal")), ("Rina", N), ("yes", N)])
+    check("name first: already described -> 'Thank you for telling us.' in place of 'what happened', "
+          "then the reference message",
+          T.THANKS_FOR_TELLING in out[2][1] and T.WHAT_HAPPENED not in out[2][1]
+          and f"`{w.ticket()['ticket_number']}`" in out[2][1])
+
+    with patch.object(_ct, "COMPLAINT_NAME_FIRST", False):
+        w, out = await walk([("my empoyer is not giving me food", _h("P3", "food")),
+                             ("yes but i am hungry i don't have money also", _h("P2", "food")),
+                             ("yes", N)])
+    check("name first: switch off = today: safety first, and 'unwell: yes' -> the police P1 message",
+          out[0][1] == f"{LEAD} Are you safe right now?" and "police on 999" in out[2][1])
+
+
 @contextlib.contextmanager
 def _followups_off():
     """The follow-ups on c1750d3 switched off: these scenarios describe c1750d3."""
@@ -5150,9 +5222,18 @@ def _followups_off():
             patch.object(_ct, "ONE_CASE_WHILE_OPEN", False), \
             patch.object(_ct, "P1_REFERENCE_ONCE", False), \
             patch.object(_ct, "P1_PENDING_REPLIES_V2", False), \
+            patch.object(_ct, "COMPLAINT_NAME_FIRST", False), \
             patch.object(_ct_cc, "SAFETY_LABEL_REPLACES", False), \
             patch.object(settings, "not_safe_closing_v2_enabled", False):
         yield
+
+
+def _before_name_first(scenario):
+    async def run():
+        with patch.object(_ct, "COMPLAINT_NAME_FIRST", False):
+            await scenario()
+    run.__name__ = scenario.__name__
+    return run
 
 
 def _as_of_c1750d3(scenario):
@@ -5178,8 +5259,8 @@ async def main() -> int:
                      scenario_complaint_webhook,
                      scenario_call_context, scenario_dec2026, scenario_confirm,
                      scenario_send_back_format, scenario_live_3766,
-                     _as_of_c1750d3(scenario_complaint_dec18), scenario_complaint_followups,
-                     scenario_p1_pending):
+                     _as_of_c1750d3(scenario_complaint_dec18), _before_name_first(scenario_complaint_followups),
+                     _before_name_first(scenario_p1_pending), scenario_name_first):
         try:
             await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name

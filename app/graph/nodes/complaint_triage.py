@@ -152,6 +152,16 @@ def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
         if case.get("ref_closing"):
             return f"{templates.THANKS_FOR_TELLING}\n\n{templates.reference_close(ref, high=high, short=bool(case.get('ref_short')))}"
         return templates.follow_up(templates.FOLLOW_OTHER if high else templates.P3_ADDED, ref)
+    # 21 Dec 2026 (triage.COMPLAINT_NAME_FIRST).
+    if kind == "NAME_FIRST":
+        return f"{templates.FIRST_QUESTION_LEAD} {templates.NAME_FIRST_QUESTION}"
+    if kind == "NAME_THEN_Q":
+        name = case.get("full_name")
+        lead = f"Thank you, {name}." if name else "Thank you."
+        return f"{lead} {templates.BARE_QUESTIONS.get(case.get('pending') or '', '')}".strip()
+    if kind in {"SAFE_DESCRIBED", "P3_DESCRIBED"}:
+        lead = templates.SAFE_LEAD if kind == "SAFE_DESCRIBED" else templates.P3.split("\n\n")[0]
+        return f"{lead}\n\n{_text_for('WH_DONE', case, ref)}"
     if kind == "QUESTION":
         return templates.question(
             case.get("pending"),
@@ -338,7 +348,15 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
     elif hold_reference or (triage.REFERENCE_LAST_ALL_PATHS and kind == "P1"):
         case["ref_due"] = True
         case["ref_short"] = kind != "P4_TICKET"
-    if kind == "WH_DONE":
+    # A danger report: safety first, then her name as its own short line after her
+    # answer to the safety question (triage.COMPLAINT_NAME_FIRST).
+    name_next = (triage.COMPLAINT_NAME_FIRST and case.get("name_next") and kind == "QUESTION"
+                 and not step.get("new")
+                 and not case.get("full_name") and not case.get("name_step"))
+    if name_next:
+        case["name_next"] = None
+        case["name_step"] = "asked"
+    if kind in {"WH_DONE", "SAFE_DESCRIBED", "P3_DESCRIBED"}:
         # The name question, or else the reference message, in this reply.
         case["ask_name_now"] = ask_name
         if not ask_name and case.get("ref_due"):
@@ -382,7 +400,10 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         text = templates.NAME_QUESTION
     else:
         text = _text_for(kind, case, None if hold_reference else later_ref)
-    for transient in ("ask_name_now", "ref_closing", "pending_danger"):
+    if case.get("unwell_line"):
+        # Hunger or illness alone, very unwell: the 995 line, not the police message.
+        text = f"{templates.UNWELL_ONLY}\n\n{text}" if text else templates.UNWELL_ONLY
+    for transient in ("ask_name_now", "ref_closing", "pending_danger", "unwell_line"):
         case.pop(transient, None)
     if triage.P1_PENDING_REPLIES_V2:
         # Never the identical line twice in a row while "safe" is awaited: the second
@@ -399,7 +420,10 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         extra.append(await _in_her_language(
             templates.REFERENCE_ONLY.format(ref=later_ref), case.get("language")
         ))
-    if ask_name and kind != "WH_DONE" and not (hold_reference and kind == "P4_TICKET"):
+    if name_next:
+        extra.append(await _in_her_language(templates.NAME_FIRST_QUESTION, case.get("language")))
+    if (ask_name and kind not in {"WH_DONE", "SAFE_DESCRIBED", "P3_DESCRIBED"}
+            and not (hold_reference and kind == "P4_TICKET")):
         # Its own message, after the safe line or the template, which stay as they are.
         extra.append(await _in_her_language(templates.NAME_QUESTION, case.get("language")))
 

@@ -4173,3 +4173,12 @@ The same line twice in a row: the second time is "We're here. When you are safe,
 "safe". If you are in danger, call 999."
 
 The reference is still only in the P1 message.
+
+**Complaint order** (`COMPLAINT_NAME_FIRST`, PENDING THOMAS APPROVAL). A complaint with no
+danger in it opens: "I'm so sorry to hear this, and thank you for telling me. May I know your
+name? It's fine to skip this if you prefer." Her reply: "Thank you, <Name>. Are you safe right
+now?" (or "Thank you. Are you safe right now?"). With danger words the safety question comes
+first and "May I know your name? It's fine to skip this if you prefer." follows her answer as
+its own line. Hunger or illness alone, very unwell: "If you are very unwell, please call 995 or
+go to your nearest hospital A&E." When she has already described the problem, "Thank you for
+telling us." replaces the "what happened" question.

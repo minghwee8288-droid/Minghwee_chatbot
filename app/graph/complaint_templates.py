@@ -180,6 +180,9 @@ NAME_QUESTION = (
     "It's fine to skip this if you prefer."
 )
 NAME_THANKS = "Thank you, {name}. I've added your name to your case."
+# 21 Dec 2026 (complaint_triage.COMPLAINT_NAME_FIRST), PENDING THOMAS APPROVAL.
+NAME_FIRST_QUESTION = "May I know your name? It's fine to skip this if you prefer."
+UNWELL_ONLY = "If you are very unwell, please call 995 or go to your nearest hospital A&E."
 
 # First message of a conversation: the AI disclosure, then the P4 template.
 INTRO = "Hi, I'm Claire, Ming Hwee's AI assistant."

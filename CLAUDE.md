@@ -2814,6 +2814,23 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 
 Append here, newest first. One entry per behavioural change.
 
+- **2026-12-21** - **Complaint flow order: name first, 995 for unwell-only, no repeat of
+  "what happened"** (`complaint_triage.COMPLAINT_NAME_FIRST`, default true; false = before).
+  Live 12:07: "my empoyer is not giving me food" -> safe? -> hungry -> hurt/unwell? -> "yes" got
+  the P1 police/999 message, her name only after she asked, and "what happened" after she had
+  said it. Now a complaint with no danger in it opens with empathy + "May I know your name?
+  It's fine to skip this if you prefer.", and the safety question follows her reply ("Thank
+  you, <Name>. Are you safe right now?"). Danger words (hit, pushed, threatened, hurt,
+  self-harm, the P1 net) keep safety first, and the name goes as its own short line after her
+  first answer; a name given then is saved and the open question asked again. Hunger or
+  illness alone (no violence or threat on the case) answered "yes" to "hurt or unwell?" gets
+  "If you are very unwell, please call 995 or go to your nearest hospital A&E." and an urgent
+  P2, never the police message. A message of six words or more is a description, so "what
+  happened" (and Q6) is skipped for "Thank you for telling us." with the reference message as
+  before. Wording PENDING THOMAS APPROVAL. Fast task: `selfcheck_golive` 676 (the four chats
+  and the switch off), `selfcheck_flows` all pass; no live-model check, fault injection or
+  full baseline diff.
+
 - **2026-12-21** - **While "safe" is awaited after a P1 message: her name, her questions, no
   repeats** (`P1_PENDING_REPLIES_V2`). Live test of b6702f5 (CB-2026-0354): "You didn't ask
   my name" (no "?", no question word) got the standing FOLLOW_OTHER line, and "Do you know my
