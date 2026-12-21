@@ -2814,6 +2814,19 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 
 Append here, newest first. One entry per behavioural change.
 
+- **2026-12-21** - **Two fixes on 5706353 (same switches).** (1) A danger opener from an
+  unknown number ("she hit me", or a P1 opener) keeps safety first; the reply after the
+  safety reply (never stacked on the P1 template itself) carries "So I can help you properly
+  — are you a helper (domestic worker) or an employer? And may I know your name? It's fine to
+  skip this." as its own line (the name part only when not held); replaces the separate name
+  line there. Answered as built: "employer" -> the employer report; "helper" (with or without
+  her name) -> her flow. The combined first message stays for a complaint with no danger. (2)
+  A report is never held back for the who-answer: the complaint ticket is raised at once,
+  described "Role unknown — sender didn't say helper or employer" until she says, and CSO-
+  assigned as built; an "employer" answer relabels that same ticket as the employer's report
+  (one ticket). Supersedes "the helper's ticket waits for that one answer" below.
+  `selfcheck_golive` 707, `selfcheck_flows` all pass.
+
 - **2026-12-21** - **Second live test of 9a7905a: who is writing, the name after the P1
   message, complaints to a CSO in turn.** Each behind its own switch, default true, false =
   9a7905a. (1) `complaint_triage.COMPLAINT_ASK_WHO`: a number not in our records (no candidate

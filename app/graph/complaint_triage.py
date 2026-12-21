@@ -1295,7 +1295,14 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
             case["safe_status"] = "safe" if safe else "unknown"
             return {"complaint_step": {"kind": "EMPLOYER_HANDOVER", "case": case, "message": message}}
         if who == "helper":
-            if not answers_safety:
+            if case.get("who_line"):
+                # Asked after the safety reply (a danger opener): her name may be in it too.
+                if not rest or not (answers_safety or reply_name(rest)):
+                    if case.get("name_step") == "asked":
+                        case["name_step"] = "declined"
+                    case["last_reply"] = "WHO_HELPER_ACK"
+                    return {"complaint_step": {"kind": "WHO_HELPER_ACK", "case": case, "message": message}}
+            elif not answers_safety:
                 case["last_reply"] = "WHO_HELPER_Q"
                 return {"complaint_step": {"kind": "WHO_HELPER_Q", "case": case, "message": message}}
             message = rest
@@ -1410,7 +1417,15 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
                     new_case["name_first"] = True
                     new_case["name_step"] = "asked"
                     new_case["last_reply"] = kind = "NAME_FIRST"
-        if (unknown_sender and kind in {"QUESTION", "NAME_FIRST"} and new_case.get("pending") == "Q1"
+        danger_opener = kind == "P1" or bool(new_case.get("danger")) or in_danger(message)
+        if unknown_sender and who_in_opener(message) is None and danger_opener:
+            # Safety first; who is writing (and her name) as its own line on her next reply.
+            new_case["name_first"] = None
+            new_case["name_next"] = None
+            if new_case.get("name_step") == "asked":
+                new_case["name_step"] = None
+            new_case.update(who_next=True, who_asked=True)
+        elif (unknown_sender and kind in {"QUESTION", "NAME_FIRST"} and new_case.get("pending") == "Q1"
                 and who_in_opener(message) is None):
             # Who is writing, asked with the safety question; her name after her answer.
             if new_case.get("name_step") == "asked" and new_case.get("name_first"):

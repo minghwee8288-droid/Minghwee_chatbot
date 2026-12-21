@@ -190,6 +190,10 @@ ASK_WHO = (
     "— are you a helper (domestic worker) or an employer?"
 )
 WHO_HELPER_SAFE = "Thank you. Are you safe right now?"
+# A danger opener from such a number: safety first, then this as its own line on her next
+# reply (the name part only when we do not hold it). 21 Dec, fix on 5706353.
+ASK_WHO_LINE = "So I can help you properly — are you a helper (domestic worker) or an employer?"
+ASK_WHO_NAME_LINE = f"{ASK_WHO_LINE} And may I know your name? It's fine to skip this."
 # An employer reporting that the helper hurt them: no helper templates, one urgent ticket.
 EMPLOYER_SAFETY_LINE = (
     "If you are in danger, please call the police on 999. If you are injured, please call "

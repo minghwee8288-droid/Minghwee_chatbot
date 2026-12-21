@@ -46,7 +46,7 @@ _LATER_TRIAGE_KEYS = ("safety_sent", "safety_added", "wh_step", "ref_due", "ref_
                       # complaint_triage.COMPLAINT_NAME_FIRST (21 Dec)
                       "name_first", "name_next", "described", "danger",
                       # COMPLAINT_ASK_WHO (21 Dec, second live test): who is writing
-                      "who", "who_asked")
+                      "who", "who_asked", "who_next", "who_line", "awaiting_who")
 TABLE = "cb_complaint_cases"
 # 18 Dec 2026 follow-up: a complaint re-graded to a safety type (physical, sexual...)
 # is stored as dispute_assault in place of dispute_salary, not beside it (CB-2026-0349
@@ -59,10 +59,17 @@ def service_for(complaint_type: str | None) -> str:
     return "dispute_assault" if complaint_type in _SAFETY_TYPES else "dispute_salary"
 
 
+# complaint_triage.COMPLAINT_ASK_WHO: asked who is writing and not (yet) told. The report
+# is never held back for the answer (fix on 5706353): it is raised marked so.
+ROLE_UNKNOWN = "Role unknown — sender didn't say helper or employer"
+
+
 def description_for(case: dict[str, Any]) -> str:
     kind = (case.get("complaint_type") or "general").replace("_", " ")
+    role = (f"{ROLE_UNKNOWN}\n" if case.get("who_asked")
+            and case.get("who") not in {"helper", "employer"} else "")
     return (
-        f"Helper complaint - {case.get('level')}, {kind}.\n"
+        f"{role}Helper complaint - {case.get('level')}, {kind}.\n"
         f"In her words: {(case.get('facts_in_her_words') or '').strip()[:1500]}"
     )
 

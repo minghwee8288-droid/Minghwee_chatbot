@@ -4193,3 +4193,10 @@ they are safe) "Thank you for telling us. I've passed this to our team as urgent
 agent will connect with you shortly. Your reference number is CB-…." On the danger path, her
 next reply after the P1 message gets "May I know your name? It's fine to skip this if you
 prefer." as its own line, once.
+
+On a danger opener from such a number the safety reply comes first, and the reply after it
+carries, as its own line: "So I can help you properly — are you a helper (domestic worker) or an
+employer? And may I know your name? It's fine to skip this." (the name part only when we do not
+hold it; PENDING THOMAS APPROVAL). A helper who answers only "helper" gets "Thank you." and the
+question still open. Until the sender says, the ticket reads "Role unknown — sender didn't say
+helper or employer".

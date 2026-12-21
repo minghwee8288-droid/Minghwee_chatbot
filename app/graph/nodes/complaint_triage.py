@@ -170,6 +170,12 @@ def _text_for(kind: str, case: dict[str, Any], ref: str | None) -> str:
         return templates.ASK_WHO
     if kind == "WHO_HELPER_Q":
         return templates.WHO_HELPER_SAFE
+    if kind == "WHO_HELPER_ACK":
+        # She said she is the helper (and gave no name): what is still open, asked again.
+        if case.get("awaiting") == "safe_word":
+            return f"Thank you. {templates.SAFE_PENDING_LINE}"
+        pending = templates.BARE_QUESTIONS.get(case.get("pending") or "", "")
+        return f"Thank you. {pending}".strip()
     if kind == "QUESTION":
         return templates.question(
             case.get("pending"),
@@ -340,12 +346,21 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
 
     if kind == "EMPLOYER_HANDOVER":
         return await _employer_handover(state, case, message, update)
-    if kind == "ASK_WHO":
-        # Who is writing is not known yet: the helper's ticket waits for her answer
-        # (an employer's report gets its own ticket instead). Held in the checkpoint.
-        text = templates.ASK_WHO
-        return {**update, "reply": await _in_her_language(text, case.get("language")),
-                "extra_replies": [], "complaint_case": case, "complaint_p4": None}
+    # Fix on 5706353: a danger opener from an unknown number had safety first; her next
+    # reply, whatever it says, gets who is writing (and her name) as its own line, once.
+    # Never stacked on the emergency template itself: the reply after it.
+    who_line = bool(case.get("who_next") and not step.get("new") and kind
+                    and kind not in {"SILENT", "P1", "P1_SUICIDE"})
+    who_line_text = None
+    if who_line:
+        case["who_next"] = None
+        case["who_line"] = True
+        case["awaiting_who"] = True
+        if triage.ask_name_enabled() and not case.get("full_name") and not case.get("name_step"):
+            case["name_step"] = "asked"
+            who_line_text = templates.ASK_WHO_NAME_LINE
+        else:
+            who_line_text = templates.ASK_WHO_LINE
 
     # Decided before the ticket is written, so the ticket records that it was asked.
     ask_name = triage.name_due(case, kind, step.get("previous_reply"))
@@ -379,7 +394,7 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
                      and step.get("previous_reply") == "P1"
                      and kind not in {"P1", "P1_SUICIDE", "PENDING_NAME_ASK", "PENDING_NAME_SAVED",
                                       "NAME_SAVED", "SILENT", None}
-                     and not ask_name and not name_next
+                     and not ask_name and not name_next and not who_line
                      and not case.get("full_name") and not case.get("name_step"))
     if name_after_p1:
         case["name_next"] = None
@@ -450,6 +465,8 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
         extra.append(await _in_her_language(
             templates.REFERENCE_ONLY.format(ref=later_ref), case.get("language")
         ))
+    if who_line_text:
+        extra.append(await _in_her_language(who_line_text, case.get("language")))
     if name_next or name_after_p1:
         extra.append(await _in_her_language(templates.NAME_FIRST_QUESTION, case.get("language")))
     if (ask_name and kind not in {"WH_DONE", "SAFE_DESCRIBED", "P3_DESCRIBED"}
@@ -493,12 +510,27 @@ async def _employer_handover(
         "report": {"words": [m for m in (case.get("facts_in_her_words"), message) if m][:2],
                    "safe_status": case.get("safe_status")},
     }
-    ticket = await ticket_service.create(
-        conversation=conversation_ref(state), service_type="dispute_assault",
-        captured_info=captured, assigned_agent_id=agent, assignment_rule=rule,
-        description=templates.EMPLOYER_REPORT_DESCRIPTION, priority="high",
-    ) or {}
-    if ticket.get("id"):
+    if case.get("ticket_id"):
+        # The report was raised before we knew who was writing (never held back): that
+        # ticket becomes the employer's report, so there is still one ticket.
+        ticket = {"id": case["ticket_id"], "ticket_number": case.get("ticket_number")}
+        try:
+            row = await complaint_case.db.select_one(ticket_service.TABLE, "captured_info", id=case["ticket_id"])
+            info = {**((row or {}).get("captured_info") or {}), **captured}
+            info.pop("triage", None)
+            await complaint_case.db.update(ticket_service.TABLE, {
+                "captured_info": info, "description": templates.EMPLOYER_REPORT_DESCRIPTION,
+                "priority": "high", "service_type": ["dispute_assault"], "complaint_level": None,
+            }, id=case["ticket_id"])
+        except Exception:  # noqa: BLE001 - the ticket stands; only its relabelling was lost
+            logger.exception("Could not relabel complaint %s as an employer report", case["ticket_id"])
+    else:
+        ticket = await ticket_service.create(
+            conversation=conversation_ref(state), service_type="dispute_assault",
+            captured_info=captured, assigned_agent_id=agent, assignment_rule=rule,
+            description=templates.EMPLOYER_REPORT_DESCRIPTION, priority="high",
+        ) or {}
+    if ticket.get("id") and not case.get("ticket_id"):  # a converted one was logged when raised
         await handover_service._log(
             state.get("conversation_id"), handover_service.BOT_TO_HUMAN,
             handover_service.REASON_DISPUTE, ticket_id=ticket["id"],

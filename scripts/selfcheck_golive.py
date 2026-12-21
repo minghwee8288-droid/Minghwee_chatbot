@@ -5263,39 +5263,45 @@ async def scenario_dec21b() -> None:
           _ct.COMPLAINT_ASK_WHO is True and _ct.NAME_AFTER_P1 is True
           and _assign.COMPLAINT_ASSIGN_CSO is True)
 
-    # 1. Who is writing.
-    w, out = await walk([("she hit me", _h("P2", "physical"))])
-    check("21 Dec b: unknown number 'she hit me' -> ONE message: safety + helper or employer",
-          out[0][1] == T.ASK_WHO and not extras(out[0]))
-    check("21 Dec b: ...no ticket until we know who is writing", w.rows == [])
-    w, out = await walk([("she hit me", _h("P2", "physical")), ("helper", N), ("yes", N)])
+    # 1. Who is writing. A complaint with no danger in it: one combined message.
+    SH = ("he shouted at me", _h("P3", "verbal"))
+    w, out = await walk([SH])
     t = w.ticket()
-    check("21 Dec b: answer 'helper' -> the safety question alone, and her complaint ticket",
+    check("21 Dec b: unknown number, no danger -> ONE message: safety + helper or employer",
+          out[0][1] == T.ASK_WHO and not extras(out[0]))
+    check("21 Dec b: unanswered who-question -> the ticket is still raised, marked role unknown",
+          len(w.rows) == 1 and t["captured_info"]["topic_key"] == "helper_complaint"
+          and t["description"].startswith(_ct_cc.ROLE_UNKNOWN))
+    w, out = await walk([SH, ("what do you mean", N)])
+    check("21 Dec b: ...a reply that does not say who -> still one ticket, still role unknown",
+          len(w.rows) == 1 and w.ticket()["description"].startswith(_ct_cc.ROLE_UNKNOWN))
+    w, out = await walk([SH, ("helper", N)])
+    t = w.ticket()
+    check("21 Dec b: answer 'helper' -> the safety question alone; the same ticket, now a helper's",
           out[1][1] == T.WHO_HELPER_SAFE and len(w.rows) == 1
-          and t["captured_info"]["topic_key"] == "helper_complaint"
-          and t["captured_info"]["triage"].get("who") == "helper")
-    check("21 Dec b: ...'yes' -> the helper flow goes on, her name as its own short line",
-          "hurt or feeling very unwell" in out[2][1] and extras(out[2]) == [NAME_Q])
-    w, out = await walk([("she hit me", _h("P2", "physical")), ("no, i am a helper", N)])
+          and t["captured_info"]["triage"].get("who") == "helper"
+          and not t["description"].startswith(_ct_cc.ROLE_UNKNOWN))
+    w, out = await walk([SH, ("no, i am a helper", N)])
     check("21 Dec b: 'no, i am a helper' -> read as helper AND not safe: the P1 message",
           "999" in out[1][1] and w.ticket()["complaint_level"] == "P1")
-    w, out = await walk([("she hit me", _h("P2", "physical")), ("i am the employer", N)])
+    w, out = await walk([SH, ("i am the employer", N)])
     t = w.ticket()
-    check("21 Dec b: answer 'employer' -> one urgent handover ticket, not a helper complaint",
+    check("21 Dec b: answer 'employer' -> one urgent employer ticket (the report, relabelled)",
           len(w.rows) == 1 and t["description"] == T.EMPLOYER_REPORT_DESCRIPTION
-          and t["priority"] == "high" and "dispute_assault" in (t["service_type"] or [])
+          and t["priority"] == "high" and t["service_type"] == ["dispute_assault"]
           and t["captured_info"]["topic_key"] == "employer_report" and not t.get("complaint_level"))
     check("21 Dec b: ...999/995 line (safety not confirmed), handover line, the reference; "
           "no helper template",
           out[1][1].startswith(T.EMPLOYER_SAFETY_LINE) and T.EMPLOYER_HANDOVER in out[1][1]
           and f"`{t['ticket_number']}`" in out[1][1] and "helper" not in out[1][1].lower()
           and out[1][0].get("complaint_case") is None)
-    w, out = await walk([("she hit me", _h("P2", "physical")), ("yes, employer", N)])
+    w, out = await walk([SH, ("yes, employer", N)])
     check("21 Dec b: 'yes, employer' (safe) -> no 999/995 line",
           "999" not in out[1][1] and T.EMPLOYER_HANDOVER in out[1][1])
     w, out = await walk([("my helper hit me", _h("P2", "physical"))])
     check("21 Dec b: 'my helper hit me' says who -> straight to the employer handover, no question",
-          T.ASK_WHO not in out[0][1] and w.ticket()["description"] == T.EMPLOYER_REPORT_DESCRIPTION)
+          T.ASK_WHO not in out[0][1] and len(w.rows) == 1
+          and w.ticket()["description"] == T.EMPLOYER_REPORT_DESCRIPTION)
     w, out = await walk([("my employer hit me", _h("P2", "physical"))])
     check("21 Dec b: 'my employer hit me' says who -> not asked, safety first as today",
           out[0][1] == f"{LEAD} Are you safe right now?")
@@ -5303,9 +5309,40 @@ async def scenario_dec21b() -> None:
     check("21 Dec b: known helper -> no who-question, straight to 'Are you safe right now?'",
           out[0][1] == f"{LEAD} Are you safe right now?")
 
-    # 2. The name after the P1 message.
+    # A danger opener from an unknown number: safety first, who (and her name) after.
+    HIT = ("she hit me", _h("P2", "physical"))
+    w, out = await walk([HIT, ("no", N), ("i am not safe", N), ("still not safe", N)])
+    t = w.ticket()
+    check("21 Dec b: unknown 'she hit me' -> safety question only, ticket raised (role unknown)",
+          out[0][1] == f"{LEAD} Are you safe right now?" and not extras(out[0])
+          and len(w.rows) == 1 and t["description"].startswith(_ct_cc.ROLE_UNKNOWN))
+    check("21 Dec b: ...'no' -> the P1 message, nothing stacked on it",
+          "999" in out[1][1] and not extras(out[1]))
+    check("21 Dec b: ...next reply -> the who + name line, as its own line",
+          extras(out[2]) == [T.ASK_WHO_NAME_LINE] and T.ASK_WHO_LINE not in out[2][1])
+    check("21 Dec b: ...not asked again after that, and no separate name line",
+          not extras(out[3]) and T.ASK_WHO_LINE not in out[3][1]
+          and not any(NAME_Q in x for x in [*extras(out[2]), *extras(out[3])]))
+    w, out = await walk([HIT, ("no", N), ("i am not safe", N), ("helper, Siti", N)])
+    check("21 Dec b: ...'helper, Siti' -> helper, and her name saved",
+          w.ticket()["captured_info"]["details"].get("full_name") == "Siti"
+          and w.ticket()["captured_info"]["triage"].get("who") == "helper")
+    w, out = await walk([HIT, ("no", N), ("i am not safe", N), ("helper", N)])
+    check("21 Dec b: ...'helper' alone -> thanked, and the safe line again",
+          out[3][1] == f"Thank you. {T.SAFE_PENDING_LINE}")
+    w, out = await walk([HIT, ("no", N), ("i am not safe", N), ("i am the employer", N)])
+    check("21 Dec b: ...'employer' -> the same ticket becomes the employer's report",
+          len(w.rows) == 1 and w.ticket()["description"] == T.EMPLOYER_REPORT_DESCRIPTION)
+    w, out = await walk([HIT, ("yes", N)])
+    check("21 Dec b: 'she hit me' -> 'yes' -> the next question, the who + name line with it",
+          "hurt or feeling very unwell" in out[1][1] and extras(out[1]) == [T.ASK_WHO_NAME_LINE])
+    w, out = await walk([("she is beating me now", _h("P1", "physical")), ("ok", N)])
+    check("21 Dec b: unknown P1 opener -> the P1 message, then the who + name line",
+          "999" in out[0][1] and not extras(out[0]) and extras(out[1]) == [T.ASK_WHO_NAME_LINE])
+
+    # 2. The name after the P1 message (a known helper).
     w, out = await walk([("she hit me", _h("P2", "physical")), ("no", N),
-                         ("i am not safe", N), ("still not safe", N)])
+                         ("i am not safe", N), ("still not safe", N)], contact="candidate")
     check("21 Dec b: 'she hit me' -> 'no' -> the P1 message", "999" in out[1][1])
     check("21 Dec b: ...'i am not safe' -> the name question as its own short line",
           extras(out[2]) == [NAME_Q] and NAME_Q not in out[2][1])
