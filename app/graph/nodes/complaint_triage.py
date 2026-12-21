@@ -437,6 +437,13 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
             case["ref_due"] = False
             case["ref_closing"] = True
 
+    ref_sent_before = bool(case.get("short_ref_sent"))
+    if (triage.P2_REFERENCE_ONCE and not hold_reference
+            and (kind in triage.CLOSING_KINDS or case.get("ref_closing"))):
+        # This reply is the closing message with the reference: recorded BEFORE the
+        # ticket is written through, so the next turn's follow-up reads it (the eval's
+        # P2 physical case got the number again in "added to your case").
+        case["short_ref_sent"] = True
     had_ticket = bool(case.get("ticket_id"))
     ticket_id, number = await _ticket_for(state, case, kind, message)
     case["ticket_id"] = ticket_id or case.get("ticket_id")
@@ -453,6 +460,12 @@ async def complaint_triage_node(state: ConversationState) -> dict[str, Any]:
 
     # Decision of 18 Dec 2026: after a P1 message, no reply carries the number again.
     later_ref = None if (triage.reference_shown_in_safety(case) and kind != "P1") else number
+    if (triage.P2_REFERENCE_ONCE and ref_sent_before and later_ref
+            and kind not in triage.CLOSING_KINDS and not case.get("ref_closing")):
+        # The closing message has carried the reference (the eval's P2 physical case got
+        # it again in the "added to your case" follow-up): a later follow-up says
+        # "your case" without the number, as the P1 path does.
+        later_ref = None
     if kind == "PENDING_QUESTION":
         # A direct question while "safe" is awaited: the records, else a short honest
         # answer; the "safe" line always follows (P1_PENDING_REPLIES_V2).

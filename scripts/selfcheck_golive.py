@@ -5548,6 +5548,96 @@ async def scenario_dec21c() -> None:
           out2[0][1] == SAFE_Q)
 
 
+async def scenario_adlc_fixes() -> None:
+    """The four eval findings of 2026-12-21 (ddc9b05), each behind its own switch."""
+    N = {"speaker": "unknown", "level": "none"}
+
+    async def no_kb(state):
+        return None
+
+    async def walk(turns, **kw):
+        w = ComplaintWorld(**kw)
+        out = []
+        with patch.object(_ct_node, "_kb_answer", new=no_kb):
+            for text, llm in turns:
+                out.append(await w.turn(text, llm))
+        return w, out
+
+    def refs(out):
+        return [r for _, reply in out for r in re.findall(r"CB-\d{4}-\d{4}", reply)]
+
+    check("ADLC fixes: the four switches are on",
+          _ct.P2_REFERENCE_ONCE and _ct.HELPER_COMPLAINT_NET and _ct.NO_REGRADE_ON_ACCOUNT and _rg.REASK_AFTER_FEE_ANSWER)
+
+    # 1. P2 physical: the reference once, in the closing; the follow-up carries none.
+    P2 = [("she slapped me yesterday", _h("P2", "physical")), ("yes", N), ("no", N), ("yes", N), ("no", N),
+          ("yes", N), ("Maria", N), ("she slapped me because the soup was cold", N),
+          ("she also threw my clothes out", N)]
+    w, out = await walk(P2, contact="candidate")
+    check("fix 1: P2 physical -> the reference once (the P2 closing), the follow-up without it",
+          len(refs(out)) == 1 and "CB-" in out[7][1] and "CB-" not in out[8][1] and "added" in out[8][1])
+    with patch.object(_ct, "P2_REFERENCE_ONCE", False):
+        w, out = await walk(P2, contact="candidate")
+    check("fix 1: switch off -> twice, as before", len(refs(out)) == 2)
+
+    # 2. "my employer is not giving me food" is a complaint whatever the model says.
+    w, out = await walk([("my employer is not giving me food", N)], contact="candidate")
+    check("fix 2: 'my employer is not giving me food' with the model saying none -> P2 food, safety first",
+          w.ticket() is not None and w.ticket()["complaint_level"] == "P2"
+          and "Are you safe right now?" in out[0][1] and "your name" not in out[0][1].lower())
+    w, out = await walk([("my ma'am scolded me and shouted at me", N)], contact="candidate")
+    check("fix 2: 'my ma'am scolded me' (no keyword-net hit) -> P3 verbal, safety first",
+          w.ticket() is not None and w.ticket()["complaint_level"] == "P3"
+          and w.ticket()["captured_info"]["complaint"]["complaint_type"] == "verbal" and "Are you safe" in out[0][1])
+    w, out = await walk([("my boss has not paid me for 2 months", N)], contact="employer", employer_id="emp-1")
+    check("fix 2: on an employer-record chat too, never an employer intake", w.ticket() is not None
+          and "Are you safe" in out[0][1])
+    w, out = await walk([("my employer wants to renew my permit, how much is it?", N)], contact="candidate")
+    check("fix 2: 'my employer' with no complaint word is not a complaint", w.ticket() is None)
+    check("fix 2: a rights question ('can my employer keep my passport?') is not read as a complaint (eval run 1)",
+          _ct.helper_complaint_in("can my employer keep my passport?") is None
+          and _ct.helper_complaint_in("my employer hit me, what do I do?") is not None)
+    with patch.object(_ct, "HELPER_COMPLAINT_NET", False), patch.object(_ct, "_NO_FOOD", re.compile(r"\bno\s+food\b")):
+        w, out = await walk([("my employer is not giving me food", N)], contact="candidate")
+    check("fix 2: switch off (and the old food net) -> the model's word stands, no complaint", w.ticket() is None)
+
+    # 3. A verbal complaint's account is not re-graded P2 on the model's word alone.
+    P3 = [("she scolded me", _h("P3", "verbal")), ("safe", N), ("fine", N), ("Siti", N)]
+    w, out = await walk([*P3, ("she shouted at me yesterday", _h("P2", "verbal"))], contact="candidate")
+    check("fix 3: the account graded P2 verbal by the model -> stays P3, the P3 ticket paragraph, no 'safe to chat?'",
+          w.ticket()["complaint_level"] == "P3" and "Is it safe to chat?" not in out[4][1]
+          and "We have issued a ticket" in out[4][1])
+    w, out = await walk([*P3, ("then she slapped me", _h("P2", "physical"))], contact="candidate")
+    check("fix 3: ...but new physical facts still raise it", w.ticket()["complaint_level"] == "P2")
+    w, out = await walk([*P3, ("she also locked me in my room", _h("P2", "confinement"))], contact="candidate")
+    check("fix 3: ...confinement by type raises it too", w.ticket()["complaint_level"] == "P2")
+    with patch.object(_ct, "NO_REGRADE_ON_ACCOUNT", False):
+        w, out = await walk([*P3, ("she shouted at me yesterday", _h("P2", "verbal"))], contact="candidate")
+    check("fix 3: switch off -> re-graded P2, as before", w.ticket()["complaint_level"] == "P2")
+
+    # 4. A fee answer mid-intake re-asks the pending question.
+    st = {"intent": "fee_enquiry", "service_type": "new_hiring", "collected_info": {"full_name": "Bella"},
+          "last_question": {"key": "requirement", "text": "What would you mainly need help with?"}}
+    field = next(f for f in ticket_service.fields_for("new_hiring") if f.key == "requirement")
+    out1 = _rg.with_pending_question(st, "The agency fee depends on her nationality.", "fee_enquiry")
+    check("fix 4: a fee answer with no question gets the pending field's question appended",
+          out1.endswith(field.question) and out1.startswith("The agency fee"))
+    check("fix 4: a reply that already asks, a filled field, or a non-money intent are left alone",
+          _rg.with_pending_question(st, "Fee is $1,428. Shall I continue?", "fee_enquiry").endswith("continue?")
+          and _rg.with_pending_question({**st, "collected_info": {"requirement": "childcare"}}, "x", "fee_enquiry") == "x"
+          and _rg.with_pending_question(st, "x", "general_question") == "x")
+    with patch.object(_rg, "REASK_AFTER_FEE_ANSWER", False):
+        check("fix 4: switch off -> as before", _rg.with_pending_question(st, "x", "fee_enquiry") == "x")
+
+
+@contextlib.contextmanager
+def _adlc_off():
+    """The four eval fixes switched off: every earlier scenario describes ddc9b05."""
+    with patch.object(_ct, "P2_REFERENCE_ONCE", False), patch.object(_ct, "HELPER_COMPLAINT_NET", False), \
+            patch.object(_ct, "NO_REGRADE_ON_ACCOUNT", False), patch.object(_rg, "REASK_AFTER_FEE_ANSWER", False):
+        yield
+
+
 @contextlib.contextmanager
 def _dec21c_off():
     """The 21 Dec order change switched off: every earlier scenario describes 0e7de5e."""
@@ -5613,15 +5703,18 @@ async def main() -> int:
                      scenario_send_back_format, scenario_live_3766,
                      _as_of_c1750d3(scenario_complaint_dec18), _before_name_first(scenario_complaint_followups),
                      _before_name_first(scenario_p1_pending), scenario_name_first, scenario_dec21b,
-                     scenario_dec21c):
+                     scenario_dec21c, scenario_adlc_fixes):
         try:
-            if scenario is scenario_dec21c:
+            if scenario is scenario_adlc_fixes:
                 await scenario()
+            elif scenario is scenario_dec21c:
+                with _adlc_off():
+                    await scenario()
             elif scenario is scenario_dec21b:
-                with _dec21c_off():
+                with _adlc_off(), _dec21c_off():
                     await scenario()
             else:
-                with _dec21c_off(), _dec21b_off():
+                with _adlc_off(), _dec21c_off(), _dec21b_off():
                     await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name
             results.append((f"{scenario.__name__} CRASHED: {type(exc).__name__}: {exc}", False))

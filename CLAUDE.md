@@ -855,6 +855,10 @@ because the lead is opened early and the ticket is created much later.
 | While "safe" is awaited after a P1 message, her name and her questions are answered, and no line goes twice in a row | `complaint_triage.pending_safe_step` + `nodes/complaint_triage` (`PENDING_QUESTION`, `PENDING_REPEAT`) (`P1_PENDING_REPLIES_V2`) | Live test of b6702f5 (21 Dec, CB-2026-0354): "You didn't ask my name" and "Do you know my name already?" + "do you" each got "Thank you, we have added this to your case... call 999" word for word. Now: raising her name gets "I don't have your name yet. May I know your name? When you are safe, please reply "safe"."; a name is saved with "Thank you, <Name>. I've added your name to your case." + the safe line; a direct question gets a short honest answer (records, or one of three fixed lines) + the safe line, never the canned line alone; the same line twice in a row becomes "We're here. When you are safe, please reply "safe". If you are in danger, call 999.". Handled before the model's re-grade and without absorbing its re-read (on the real model it graded these P1 again, which sent nothing, and marked her account given, which skipped "what happened"); when it graded a question P1 the 999 line is added and the case marked urgent. A P1 keyword in her own words still goes to P1. The reference still appears once. |
 | One complaint case per chat while it is open | `complaint_triage._case_still_open` -> `complaint_case.open_ticket` / `ticket_if_open` (`ONE_CASE_WHILE_OPEN`) | Cases are matched by the open `helper_complaint` ticket on this conversation, read fresh each turn into `blocked_topics`. That read "fails open" (an error returns nothing), so a new complaint could open a second ticket. Before a new case is opened, the open ticket is now read again, and the ticket on the checkpoint's case is re-checked. If either is open, the complaint joins it: re-graded if more serious, level history kept. A resolved or deleted ticket is never joined. |
 | A complaint re-graded to a safety type is stored as dispute_assault only | `complaint_case.write_through` (`SAFETY_LABEL_REPLACES`) | CB-2026-0349 (P3 verbal -> P2 physical) showed "Salary Dispute" and "Safety Report" together. dispute_salary is now replaced, not added beside. A complaint that stays non-safety keeps dispute_salary. |
+| After the closing message, a follow-up says "your case" without the number | `nodes/complaint_triage` (`short_ref_sent` set before the ticket write; `triage.CLOSING_KINDS`) (`P2_REFERENCE_ONCE`) | Eval (ddc9b05), P2 physical: the reference in Thomas's P2 template and again in the "added to your case" follow-up. Now the closing carries it once; the follow-ups that come after it say "your case", as the P1 path does. |
+| "My employer" plus a complaint word is a complaint, never an employer intake | `complaint_triage.helper_complaint_in` + the forced assessment and the `_master_employer` gate in `decide_turn` (`HELPER_COMPLAINT_NET`); `_NO_FOOD` reads "not giving me food" | Eval: "my employer is not giving me food" from a helper's number was run as a new-hire intake one run in three (the model said none). Food / pay / rest-day / verbal / hit / threatened beside "my employer / ma'am / boss / sir": the keyword floor's level, else P3; an employer record on the number does not stop it. "My employer wants to renew my permit" is not one. |
+| Her own account never re-grades a case on the model's word alone | `complaint_triage._regrade_allowed` in `_next_step` and the name-reply branch (`NO_REGRADE_ON_ACCOUNT`) | Eval: "she shouted at me yesterday" on a P3 verbal case was graded P2 verbal by the model, so the P2 template and "Is it safe to chat?" went out after safety was settled. On an open case a higher grade is kept only if the keyword net hits or the new type is physical, sexual, confinement, threat or medical. |
+| A fee answer mid-intake re-asks the pending question | `response_generator.with_pending_question` (`REASK_AFTER_FEE_ANSWER`) | Eval: a fee question during a new-hire intake was answered and the collector's pending question was not asked again. When the money branch's reply asks nothing, the pending field's own written question is appended. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1302,6 +1306,9 @@ Easy to get wrong:
   (default True; False, with `COMPLAINT_NAME_FIRST` True, = 0e7de5e), and
   `complaint_triage.COMPLAINT_P2_SAFETY_CHECKS` (default True; False = 7222625: no Q3-Q5 on a
   physical-harm complaint before the name).
+  The eval fixes of 21 Dec (ddc9b05's four failures), default True, False = ddc9b05:
+  `complaint_triage.P2_REFERENCE_ONCE`, `complaint_triage.HELPER_COMPLAINT_NET`,
+  `complaint_triage.NO_REGRADE_ON_ACCOUNT`, `response_generator.REASK_AFTER_FEE_ANSWER`.
   The live test of b6702f5 (21 Dec), default True, False = the b6702f5 behaviour:
   `complaint_triage.P1_PENDING_REPLIES_V2` (her name, her questions and a repeat while the
   P1 message's "safe" is awaited).
@@ -2895,6 +2902,30 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 ## 11. Change log
 
 Append here, newest first. One entry per behavioural change.
+
+- **2026-12-21** - **The four eval findings of ddc9b05 fixed, each behind its own switch**
+  (`P2_REFERENCE_ONCE`, `HELPER_COMPLAINT_NET`, `NO_REGRADE_ON_ACCOUNT` in `complaint_triage`;
+  `REASK_AFTER_FEE_ANSWER` in `response_generator`; all default True, False = ddc9b05). Rules in
+  section 5, switches in section 7. (1) The P2 closing carried the reference and the next
+  "added to your case" follow-up carried it again: `short_ref_sent` is now recorded before the
+  ticket is written through, and a follow-up after a closing message says "your case" with no
+  number (the P1 path's rule). (2) "my employer is not giving me food" was run as a new-hire
+  intake when the model said none: "my employer / ma'am / boss" plus a complaint word is a
+  complaint at the keyword floor's level or P3, on an employer-record chat too; the food net
+  reads "not giving me food". Run 1 then caught "can my employer keep my passport?" in that
+  net, so a rights QUESTION (can / is / does / what ... ?) is exempt and keeps its P4 answer.
+  (3) On an open case the model's higher grade of her own account is kept only when the
+  keyword net hits or the new type is physical, sexual, confinement, threat or medical, so
+  "she shouted at me yesterday" no longer brings back "Is it safe to chat?" after safety was
+  settled. (4) A money answer mid-intake that asks nothing gets the pending field's own
+  question appended. One eval case corrected: `complaint-hot-water` expected the reference
+  within three turns, which under f777006's order only a P1 grade gives. **Real-model runs
+  (OpenRouter only, DB and Whapi faked), 44 cases each: run 1 43/44 (97.7%, the passport
+  rights question, fixed), run 2 42/44 (95.5%, the same plus the hot-water expectation, before
+  either fix was in), run 3 44/44 (100%), run 4 44/44 (100%), the recorded run.** Verified: `selfcheck_golive`
+  748 (the new `scenario_adlc_fixes`, every earlier scenario run with the four switches off),
+  `selfcheck_flows` ALL PASS, `selfcheck_adlc` 52/52, `smoke_nodes` ALL PASS. No wording
+  changed. Not deployed.
 
 - **2026-12-21** - **ADLC hardening: tools around the bot, no change to how Claire replies.**
   (1) **Eval set** (`scripts/eval/`): 44 scripted conversations through the real graph and

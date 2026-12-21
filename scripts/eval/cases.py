@@ -502,7 +502,12 @@ case("complaint-hot-water", "Live 21 Dec 13:37: hot water thrown is physical har
       custom("graded physical harm: P2 (Thomas's net) or P1 (the model, assault happening now)",
              lambda w: (bool(w.tickets) and w.tickets[-1].get("complaint_level") in ("P1", "P2"),
                         f"level={w.tickets[-1].get('complaint_level') if w.tickets else None}")),
-      tickets(1), references(1),
+      tickets(1),
+      # The P1 message carries the reference; on P2 the reference comes LAST, after Q3-Q5,
+      # the name and what happened (f777006), which these three turns do not reach.
+      custom("the reference once on P1 (its message), not yet on P2 (it comes last)",
+             lambda w: ((len(w.references()) == 1) if (w.tickets and w.tickets[-1].get("complaint_level") == "P1")
+                        else (len(w.references()) == 0), f"refs={w.references()}")),
       custom("complaint type physical", lambda w: (
           ((w.tickets[-1].get("captured_info") or {}).get("complaint") or {}).get("complaint_type") == "physical"
           if w.tickets else False, ""))],

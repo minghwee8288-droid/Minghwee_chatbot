@@ -96,7 +96,7 @@ _CONFINED = re.compile(
     re.IGNORECASE,
 )
 _NO_FOOD = re.compile(
-    r"\bno\s+food\b(?!\s+allerg)|\bnot\s+(?:been\s+)?given\s+(?:any\s+)?food\b"
+    r"\bno\s+food\b(?!\s+allerg)|\bnot\s+(?:been\s+)?(?:given|giving(?:\s+me)?|feeding(?:\s+me)?)\s+(?:any\s+|enough\s+)?food\b"
     r"|\btidak\s+(?:dikasih|diberi)\s+makan\b|\bhindi\s+(?:ako\s+)?pinapakain\b",
     re.IGNORECASE,
 )
@@ -430,6 +430,76 @@ _POLICE_TYPES = {"physical", "sexual", "confinement", "self_harm"}
 # answer gets the existing handling (Q3 no -> NOT_SAFE, Q5 no -> P1). False = 7222625.
 COMPLAINT_P2_SAFETY_CHECKS = True
 _PHYSICAL_CHECK_TYPES = {"physical", "sexual", "confinement"}
+
+# Eval findings of 2026-12-21 (ddc9b05), each False = the behaviour before.
+# P2_REFERENCE_ONCE: once a closing message has carried the reference, the short
+# "added to your case" follow-up does not carry it again (it went out twice on a P2).
+P2_REFERENCE_ONCE = True
+# HELPER_COMPLAINT_NET: "my employer / ma'am / boss ..." plus a complaint word (not
+# giving food, not paid, no rest day, scolded, shouted, hit, threatened, locked...) is a
+# complaint whatever the model says, and never an employer intake - the real model
+# read "my employer is not giving me food" as no complaint one run in three.
+HELPER_COMPLAINT_NET = True
+# NO_REGRADE_ON_ACCOUNT: after triage, her own account of what happened raises the
+# level only when it adds physical, sexual, confinement, medical or self-harm facts
+# (by type or by keyword); the model re-graded "she shouted at me yesterday" P2.
+NO_REGRADE_ON_ACCOUNT = True
+_COMPLAINT_WORDS = re.compile(
+    r"\bnot\s+(?:giving|give|gave|given|feeding|paying|pay|paid|allow\w*|let\w*|letting)\b"
+    r"|\b(?:no|without)\s+(?:food|meals?|salary|pay|rest\s*day|off\s*day|day\s+off|sleep|rest)\b"
+    r"|\b(?:didn'?t|did\s+not|hasn'?t|has\s+not|haven'?t|never)\s+(?:pay|paid|give|gave|feed|fed)\b"
+    r"|\bcut\s+my\s+(?:salary|pay)\b|\bowes?\s+me\b|\bscold\w*|\bshout\w*|\byell\w*|\binsult\w*"
+    r"|\bthreat\w*|\bhit\s+me\b|\bslap\w*|\bbeat\w*|\bkick\w*|\bpush\w*|\block\w*|\bhurt\w*"
+    r"|\babus\w*|\bforc\w*|\bconfiscat\w*|\btook\s+my\b|\bkeeps?\s+my\s+(?:passport|phone)\b"
+    r"|\bovertime\b|\bno\s+off\b|\btreat\w*\s+me\s+bad\w*",
+    re.IGNORECASE,
+)
+_FOOD_WORDS = re.compile(r"\bfood\b|\bmeals?\b|\bhungry\b|\bfeed\w*\b|\beat\b", re.IGNORECASE)
+_PAY_WORDS = re.compile(r"\bsalary\b|\bpay\b|\bpaid\b|\bwages?\b|\bowes?\b|\bmoney\b", re.IGNORECASE)
+_REST_WORDS = re.compile(r"\brest\b|\boff\s*day\b|\bday\s+off\b|\bsleep\b|\bovertime\b", re.IGNORECASE)
+_VERBAL_WORDS = re.compile(r"\bscold\w*|\bshout\w*|\byell\w*|\binsult\w*|\bthreat\w*", re.IGNORECASE)
+
+
+_RIGHTS_QUESTION = re.compile(
+    r"^(?:can|could|may|is|are|does|do|should|must|what|how|why|when)\b.*\?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def helper_complaint_in(message: str) -> str | None:
+    """The complaint type a helper's own words about her employer carry, or None.
+
+    Needs both halves: "my employer / ma'am / madam / sir / boss / amo ko / majikan saya"
+    and a complaint word. "my employer wants to renew my permit" has no complaint word.
+    """
+    if not HELPER_COMPLAINT_NET:
+        return None
+    text = message or ""
+    if not (_HELPER_ABOUT_EMPLOYER.search(text) and _COMPLAINT_WORDS.search(text)):
+        return None
+    if _RIGHTS_QUESTION.match(text.strip()):
+        # "can my employer keep my passport?" asks what she is owed (the P4 rights
+        # answer), it does not report that it happened. The keyword floor still
+        # catches "my employer hit me, what do I do?".
+        return None
+    if _FOOD_WORDS.search(text):
+        return "food"
+    if _PAY_WORDS.search(text):
+        return "salary"
+    if _REST_WORDS.search(text):
+        return "overwork"
+    if _VERBAL_WORDS.search(text):
+        return "verbal"
+    return "general"
+
+
+def _regrade_allowed(case: dict[str, Any], a: "Assessment", message: str) -> bool:
+    """After triage, may the model's new grade raise this case? Only on new danger."""
+    if not NO_REGRADE_ON_ACCOUNT or case.get("stage") != "open":
+        return True
+    if keyword_floor(message)[0]:
+        return True
+    return (a.complaint_type or "") in (_POLICE_TYPES | {"medical"})
 _DANGER_WORDS = re.compile(
     r"\b(?:hit|hits|hitting|push(?:ed|es|ing)?|shov\w*|threat\w*|hurt\w*|beat\w*|slap\w*|"
     r"kick\w*|punch\w*|kill\w*|knife|weapon|chok\w*|strangl\w*|burn\w*|scald\w*|threw|thrown)\b",
@@ -590,6 +660,10 @@ SAFETY_KINDS = {
     "P1", "P1_SUICIDE", "P2_GENERAL", "P2_SLEEP", "NOT_SAFE", "FOLLOW_NOT_SAFE",
     "FOLLOW_SUICIDE_NOW",
 }
+# The messages that close a case's triage with its reference (P2_REFERENCE_ONCE: after
+# one of these has gone out, a follow-up names "your case" without the number).
+CLOSING_KINDS = {"P1", "P1_SUICIDE", "P2_GENERAL", "P2_SLEEP", "P3", "REF_CLOSE", "P4_TICKET",
+                 "NOT_SAFE", "FOLLOW_NOT_SAFE", "FOLLOW_SUICIDE_NOW"}
 # Replies that carry the reference (once the ticket has a number).
 _CARRIES_REFERENCE = {
     "P1", "P2_SLEEP", "P2_GENERAL", "P3", "FOLLOW_SAFE", "FOLLOW_NOT_SAFE", "FOLLOW_OTHER",
@@ -1101,11 +1175,14 @@ def _next_step(case: dict[str, Any], a: Assessment, message: str) -> tuple[dict[
             return case, "NOT_SAFE"
 
     # Re-classified every message. A P1 sign stops everything; the level never falls.
-    if a.level == "P1":
+    # After triage, her own account raises the level only on new danger facts
+    # (NO_REGRADE_ON_ACCOUNT): the model re-graded a verbal account P2.
+    regrade = _regrade_allowed(case, a, message)
+    if a.level == "P1" and regrade:
         if a.complaint_type:
             case["complaint_type"] = a.complaint_type
         return case, _go_p1(case, "; ".join(a.p1_signs) or "new P1 sign")
-    if rank(a.level) > rank(previous):
+    if rank(a.level) > rank(previous) and regrade:
         _raise_level(case, a.level, "; ".join(a.p1_signs) or "re-assessed")
         if a.complaint_type:
             case["complaint_type"] = a.complaint_type
@@ -1353,7 +1430,8 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
         # Employer chats keep their flows. A helper writing about "my ma'am" on
         # her employer's phone is still the helper; an emergency an employer
         # reports gets the 999/995 reply the crisis path already has.
-        if not (_HELPER_ABOUT_EMPLOYER.search(message) and keyword_floor(message)[0]):
+        if not (_HELPER_ABOUT_EMPLOYER.search(message)
+                and (keyword_floor(message)[0] or helper_complaint_in(message))):
             if EMPLOYER_EMERGENCY.search(message):
                 return _employer_emergency()
             if on_record or not own_rights:
@@ -1417,7 +1495,7 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
                 p1_instead = True  # a P1 sign in her reply: the usual path, to the P1 message
             else:
                 _absorb(saved, a)
-                if rank(a.level) > rank(saved.get("level")):
+                if rank(a.level) > rank(saved.get("level")) and _regrade_allowed(saved, a, message):
                     _raise_level(saved, a.level, "; ".join(a.p1_signs) or "re-assessed")
                     if a.complaint_type:
                         saved["complaint_type"] = a.complaint_type
@@ -1484,6 +1562,13 @@ async def decide_turn(state: ConversationState) -> dict[str, Any] | None:
 
     a = await assess(message, state.get("history_text") or "", _pending_text(case))
     # Never read from the model alone: it called "can I have my phone" no complaint.
+    complaint_kind = helper_complaint_in(message) if case is None else None
+    if complaint_kind and rank(a.level) < rank("P3"):
+        # "my employer is not giving me food" is a complaint whatever the model said
+        # (HELPER_COMPLAINT_NET); the keyword net's level where it has one, else P3.
+        floor_level, floor_kind, signs = keyword_floor(message)
+        a = replace(a, level=floor_level or "P3", complaint_type=floor_kind or complaint_kind,
+                    speaker="helper", p1_signs=list(signs) or [f"helper complaint: {complaint_kind}"])
     if own_rights and rank(a.level) < rank("P4"):
         a = replace(a, level="P4", complaint_type="general", speaker="helper")
     elif own_rights and a.level == "P4":

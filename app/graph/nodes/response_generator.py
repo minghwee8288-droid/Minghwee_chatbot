@@ -63,11 +63,33 @@ from app.graph.prompts.templates import (
 from app.graph.state import (
     AGENCY_INFO_INTENT,
     CANDIDATE_INTENT,
+    ENQUIRY_INTENTS,
     MEDIA_INTENT,
     TICKET_ONLY_INTENTS,
     ConversationState,
     effective_contact_type,
 )
+
+# Eval finding of 2026-12-21 (ddc9b05): a fee question asked mid-intake was answered
+# (the money branch of route_after_rag) and the question the collector had pending was
+# not asked again, so the intake stalled on the client. Answer, then re-ask: the field's
+# own written question is appended when the reply asks nothing. False = as before.
+REASK_AFTER_FEE_ANSWER = True
+
+
+def with_pending_question(state: ConversationState, reply: str, intent: str | None) -> str:
+    """The pending collector question after a money answer that asked nothing."""
+    if not REASK_AFTER_FEE_ANSWER or intent not in ENQUIRY_INTENTS or "?" in (reply or ""):
+        return reply
+    last = state.get("last_question") if isinstance(state.get("last_question"), dict) else None
+    key = (last or {}).get("key")
+    if not key or state.get("info_complete") or (state.get("collected_info") or {}).get(key):
+        return reply
+    service = state.get("service_type")
+    field = next((f for f in ticket_service.fields_for(service) if f.key == key), None)
+    if field is None or not getattr(field, "question", ""):
+        return reply
+    return f"{reply.rstrip()}\n\n{field.question}"
 from app.services import handover as handover_service
 from app.services import ticket as ticket_service
 from app.services.lead import EMPLOYER_LEAD_SERVICES, nationality_for_fee, nationality_in_play
@@ -708,6 +730,9 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
         )
         reply = holding_reply(state.get("history_text") or "")
         needs_handover = True
+
+    if not needs_handover:
+        reply = with_pending_question(state, reply, intent)
 
     update: dict[str, Any] = {"reply": reply, "needs_handover": needs_handover}
     if needs_handover and not state.get("handover_reason"):
