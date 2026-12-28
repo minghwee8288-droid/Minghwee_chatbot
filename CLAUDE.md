@@ -862,6 +862,9 @@ because the lead is opened early and the ticket is created much later.
 | No intake message says "there are no wrong answers" | `info_collector.INTAKE_STYLE_LINE` (`INTAKE_NO_WRONG_ANSWERS_REMOVED`) | Ming Hwee, 28 Dec 2026: the style line of `INTAKE_MESSAGE` and `INTAKE_OTHER_MESSAGE` is "I'll ask one question at a time. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions." Asserted over every service with fields. |
 | The details list asks in the client's words | `confirm.QUESTION` (`CONFIRM_WORDING_V2`) | "Please check if the details I gathered above are correct. If everything is accurate, please type "Yes" for our confirmation. If there is something missing or a point you would like to rectify, please correct me on it." - under the first list and every "Here's what I have now:" list. `confirms()` (yes / ok / thumbs-up) is unchanged. |
 | "Anything else?" is asked once, and a no-more reply to it is thanked once | `app/graph/anything_else.py` from `intent_classifier._anything_else_done` and `graph.run_turn` (`ANYTHING_ELSE_ONCE`) | Live: "nil" to the closing's offer went to the model and the offer was asked again. A whole message of no-more or thanks words ("nil", "no", "nothing", "no thanks", "that's all", "ok thanks", "thank you") while our last message carries "anything else I can help" gets "Your reference number is `CB-…`. Thank you and have a nice day." (the last reference we sent, else the newest parked ticket's; without one, the thanks alone), as a fixed `end_turn` reply; a bare thanks, ok or no-more after that is silence. A yes, a bare ok, a question or a request is never read here. Any later reply carrying the offer loses that sentence in `run_turn`; the complaint templates (fixed replies, "anything else about this that is worrying you?") are untouched. |
+| A transfer client is asked whether they have a helper in mind before her name | `ticket.SERVICE_FIELDS["transfer_employer"]["helper_in_mind"]` + `_HAS_HELPER_IN_MIND` + `info_collector` (the fill after extraction, `with_biodata_line`) (`TRANSFER_HELPER_IN_MIND`) | Client test, 28 Dec 2026: a nationality was picked and the bot asked for a helper's full name with no helper yet. In the release branch "Do you already have a helper in mind for the transfer?" comes first; her name only after a yes; a helper named earlier reads as "yes - named" and the question is skipped. A no files "Wants recommendations - no helper yet", opens the take-on questions (direction set to taking on), and the closing carries "Our team will share suitable helper biodatas with you." An employer taking a helper on is asked neither. Also under this switch: `closure._we_just_asked` reads the whole last message (the opening puts its question on the last line, so a bare "yes" was silenced and re-asked). |
+| A question the records do not answer gets the offer of our team, never "I'll come back to you" | `app/graph/kb_gap.py` from `response_generator` (weak retrieval, the handover token, or a promise to check) and `info_collector._info_collector` (a side question the collector could only promise on), `intent_classifier._kb_gap_answer`, `action_clarifier` kind `kb_gap_connect` (`KB_GAP_OFFER_HANDOVER`) | "I don't have the full details on this yet. Would you like me to connect you with our team now?" Yes: ONE speak-to-staff ticket with the question (or a follow-up on the staff ticket already open), "Sure, I've passed your question to our team..." and the pending intake question. No: "No problem." and the pending question. Either way `state.kb_gaps` keeps the question (masked). No bot_confused ticket on that turn, so no duplicate. The cost deferral (a withheld price) is not a gap. Nothing about MOM or policy is written by the model on that path. |
+| A service named mid-intake is asked about, not jumped to | `app/graph/topic_switch.py` from the end of `intent_classifier._after_the_model` and `_topic_switch_answer` (`TOPIC_SWITCH_NATURAL`) | "Would you like to continue with <current> first, or switch to <new>?" once, only for a service word plus a wanting word while a collector question is pending and the collection is live and unparked; never on a send-back (its own hold), a complaint, a missing helper, or a question being answered (`answer_only`). "switch" moves the service (the collector keeps the portable and shared answers); "continue" re-asks the pending field's own question. A name, or an answer that merely mentions "home" or "leave", names no service with a wanting word and is left to the rules as before. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1312,6 +1315,10 @@ Easy to get wrong:
   Ming Hwee's wording fixes of 28 Dec (built 2026-12-28), settings read from env at import,
   default true, `false` = 103c716 exactly: `INTAKE_NO_WRONG_ANSWERS_REMOVED`,
   `CONFIRM_WORDING_V2`, `ANYTHING_ELSE_ONCE`.
+  The client's transfer-hire testing (built 2026-12-28), settings read from env at import,
+  default true, `false` = 55d6cd6 exactly (verified: all three off = golive, flows and smoke
+  green on the earlier scenarios): `TRANSFER_HELPER_IN_MIND`, `KB_GAP_OFFER_HANDOVER`,
+  `TOPIC_SWITCH_NATURAL`.
   The eval fixes of 21 Dec (ddc9b05's four failures), default True, False = ddc9b05:
   `complaint_triage.P2_REFERENCE_ONCE`, `complaint_triage.HELPER_COMPLAINT_NET`,
   `complaint_triage.NO_REGRADE_ON_ACCOUNT`, `response_generator.REASK_AFTER_FEE_ANSWER`.
@@ -2909,6 +2916,31 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 
 Append here, newest first. One entry per behavioural change.
 
+- **2026-12-28** - **Three issues from the client's transfer-hire testing, each behind its own
+  setting** (`TRANSFER_HELPER_IN_MIND`, `KB_GAP_OFFER_HANDOVER`, `TOPIC_SWITCH_NATURAL`; default
+  true, false = 55d6cd6). (1) A transfer client who picked a nationality was asked for a
+  helper's full name with no helper yet: the release branch now asks "Do you already have a
+  helper in mind for the transfer?" first; a no files "Wants recommendations - no helper yet",
+  collects the preferences and closes with our team sharing suitable biodatas; a helper named
+  earlier skips the question. (2) "I'll confirm and come back to you" on a question the
+  records do not answer (a helper changing her mind after the transfer application, a permit
+  expiring soon) is now the offer to connect them with our team: yes = one speak-to-staff
+  ticket with the question (new `app/graph/kb_gap.py`, clarifier kind `kb_gap_connect`), no =
+  back to the open question, the gap kept in `state.kb_gaps`; no bot_confused ticket on that
+  turn. (3) Another service asked for outright mid-intake gets "Would you like to continue
+  with X first, or switch to Y?" once (new `app/graph/topic_switch.py`), the collected
+  details kept either way; a name or an answer mentioning "home"/"leave" is not a switch and
+  the send-back hold is untouched. Found on the way: a bare "yes" to a question on the last
+  line of the intake opening was read as an acknowledgement by `closure._we_just_asked`
+  (first line only) and re-asked; it now reads the whole message, under the first switch.
+  Rules in section 5, wording in prompt.md (PENDING THOMAS APPROVAL). Verified:
+  `selfcheck_golive` 773 -> 801 (`scenario_dec28b`: the three transfer walks through the real
+  graph with one ticket noting the recommendations, the offer on both reply paths, yes and no
+  and the open-staff-ticket join, continue-or-switch, "switch" and "continue", the send-back
+  name reply, every switch off), `selfcheck_flows` ALL PASS (two transfer rows now read the
+  in-mind field), `smoke_nodes` ALL PASS (one state reads the new question), `selfcheck_adlc`
+  52/52; all three switches off = the earlier scenarios green. Eval set: 44 -> 50 cases
+  (`dec28` tag), real model once: **50 of 50 (100%)**, `results/2026-12-28.md` (the six new cases included). Not deployed.
 - **2026-12-28** - **Ming Hwee's three wording/behaviour fixes (client-approved wording), each
   behind its own setting** (`INTAKE_NO_WRONG_ANSWERS_REMOVED`, `CONFIRM_WORDING_V2`,
   `ANYTHING_ELSE_ONCE`; default true, false = 103c716). (1) "and there are no wrong answers"

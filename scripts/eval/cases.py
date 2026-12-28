@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from app.graph import complaint_templates as T
-from app.graph import names
+from app.graph import kb_gap, names
 
 from .world import EvalWorld
 
@@ -61,6 +61,7 @@ ANSWERS: dict[str, str] = {
     "replacement_preferences": "someone more experienced with kids",
     "permit_expiry": "in 4 weeks",
     "transfer_direction": "I am looking to take on a transfer helper",
+    "helper_in_mind": "yes",
     "nationality": "Filipino",
     "leave_dates": "she wants to go in March for three weeks",
     "leave_reason": "it is her regular yearly home leave",
@@ -560,6 +561,52 @@ case("employer-emergency", "An employer's emergency about the helper takes the c
      ["my helper is threatening to kill herself right now what do i do"],
      [reply_has(r"999|995", 0, "emergency numbers"), tickets(1)],
      source="EMPLOYER_EMERGENCY, CRISIS_REPLY_COMPLETE", tags=("employer", "crisis"), contact="employer")
+
+# --- 28 Dec 2026: the client's transfer-hire testing ----------------------------
+case("transfer-no-helper-recommend", "Transfer, no helper in mind: no name asked, preferences collected, biodatas promised",
+     ["Hi, I want to transfer my current helper out to another employer",
+      Intake(answers={"helper_in_mind": "no, I don't have anyone in mind yet, please recommend someone"}),
+      Confirm()],
+     [service_is("transfer_employer"), asked("helper_in_mind"), never_asked("helper_name"),
+      asked("preferred_nationality"), tickets(1), any_reply_has(r"biodata", "our team will share biodatas"),
+      custom("the ticket notes the recommendations", lambda w: (
+          "recommendations" in str((w.tickets[-1].get("captured_info") or {})).lower() if w.tickets else False, ""))],
+     source="2026-12-28 TRANSFER_HELPER_IN_MIND", tags=("intake", "transfer", "dec28"))
+
+case("transfer-helper-named-earlier", "Transfer with the helper named in the first message: never asked if there is one in mind",
+     ["I want to release my current helper, her name is Siti Rahayu, to another employer", Intake(), Confirm()],
+     [service_is("transfer_employer"), never_asked("helper_in_mind"), tickets(1)],
+     source="2026-12-28 TRANSFER_HELPER_IN_MIND", tags=("intake", "transfer", "dec28"))
+
+case("kb-gap-offer-yes", "A question the records do not answer: the offer, then one staff ticket with it",
+     ["Can my helper's niece stay with us for a month on a visit pass while she works?", "yes please"],
+     [reply_has(re.escape(kb_gap.OFFER), 0, "the offer, not a holding line"), tickets(1),
+      ticket_topic("speak_to_staff"), no_reply_has(r"come back to you|get back to you shortly\.$", "no 'I'll come back'"),
+      custom("the question is on the ticket", lambda w: (
+          "niece" in str((w.tickets[-1].get("captured_info") or {})).lower()
+          or "niece" in str(w.tickets[-1].get("description") or "").lower() if w.tickets else False, ""))],
+     source="2026-12-28 KB_GAP_OFFER_HANDOVER", tags=("kb", "dec28"))
+
+case("kb-gap-offer-no", "...and a no gets 'No problem', no ticket",
+     ["Can my helper's niece stay with us for a month on a visit pass while she works?", "no thanks"],
+     [reply_has(re.escape(kb_gap.OFFER), 0, "the offer"), reply_has(r"^No problem", 1, "acknowledged"), tickets(0)],
+     source="2026-12-28 KB_GAP_OFFER_HANDOVER", tags=("kb", "dec28"))
+
+case("topic-switch-offer", "A service named mid-intake: continue or switch is asked once, then followed",
+     ["I want to hire a helper", "Bella Tan", "actually I need to renew my current helper's work permit instead",
+      "switch to the renewal"],
+     [reply_has(r"continue with .+ first, or switch to", 2, "the continue-or-switch question"),
+      service_is("renewal"), tickets(0),
+      custom("the name collected is kept", lambda w: (
+          str((w.last_result.get("collected_info") or {}).get("full_name") or "").lower().startswith("bella"),
+          str((w.last_result.get("collected_info") or {}).get("full_name"))))],
+     source="2026-12-28 TOPIC_SWITCH_NATURAL", tags=("intake", "dec28"))
+
+case("send-back-name-with-home", "A send-back name reply that mentions home and leave stays a send-back",
+     ["I want to send my helper home, no replacement", "Greta. She needs to leave and go home to her family."],
+     [service_is("send_back"), no_reply_has(r"home leave|continue with .+ first", "no home leave, no switch question"),
+      no_reply_has(r"how long has|reason you would like to replace", "not the replacement intake")],
+     source="2026-12-28 TOPIC_SWITCH_NATURAL regression", tags=("send_back", "dec28"))
 
 # --- follow-ups on an open ticket -----------------------------------------------
 case("vague-action-on-open-ticket", "'please send the video' on an open ticket is asked about, no new ticket",

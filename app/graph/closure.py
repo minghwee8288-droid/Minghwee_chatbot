@@ -185,7 +185,22 @@ _BARE_ANSWER = re.compile(
 
 
 def _we_just_asked(history_text: str) -> bool:
-    """Whether our own last message put a question to the client."""
+    """Whether our own last message put a question to the client.
+
+    28 Dec 2026: read the way the answer rule reads it (ANSWER_READS_WHOLE_MESSAGE)
+    - only a message's first line carries "You:", and the intake opening puts
+    its question on the last line, so a bare "yes" to "Do you already have a
+    helper in mind?" asked there was silenced as an acknowledgement and then
+    re-asked. Under TRANSFER_HELPER_IN_MIND (which put that question there); off, or
+    with ANSWER_READS_WHOLE_MESSAGE off, the first line alone, as before."""
+    try:
+        from app.config import settings as _settings
+        from app.graph import guards as _guards
+
+        if _guards.ANSWER_READS_WHOLE_MESSAGE and _settings.transfer_helper_in_mind:
+            return "?" in _guards.pending_question_text(history_text or "")
+    except Exception:  # noqa: BLE001
+        pass
     for line in reversed((history_text or "").splitlines()):
         if line.startswith("You:"):
             return "?" in line

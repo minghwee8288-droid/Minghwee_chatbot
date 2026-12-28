@@ -514,6 +514,40 @@ _RELEASING_HELPER = Gate(
               "want a transfer helper", "need a transfer helper"),
 )
 
+# 28 Dec 2026 (TRANSFER_HELPER_IN_MIND): a transfer client is asked whether
+# they already have a helper in mind BEFORE her name is asked. The client's
+# test: they picked a nationality and were asked for a helper's full name
+# with no helper yet. A yes (or a name given earlier) keeps the name question;
+# a no files "Wants recommendations - no helper yet" and the preference
+# questions follow, closing with our team sharing suitable biodatas.
+TRANSFER_HELPER_IN_MIND = settings.transfer_helper_in_mind
+RECOMMENDATIONS_VALUE = "Wants recommendations - no helper yet"
+_HAS_HELPER_IN_MIND = Gate(
+    "helper_in_mind",
+    ("yes", "yeah", "yup", "have", "already", "named", "her name", "i do", "she is",
+     "my helper", "my current"),
+    excludes=("no", "nope", "not yet", "don't", "dont", "do not", "recommend", "suggest",
+              "none", "nobody", "no one", "looking for", "haven't", "havent", "wants"),
+)
+_HELPER_IN_MIND_NO = re.compile(
+    r"^\W*(?:no|nope|nah|not\s+yet|none|nobody|no\s+one)\b|\b(?:recommend|suggest|"
+    r"don'?t\s+have|do\s+not\s+have|haven'?t\s+(?:got|found|decided)|looking\s+for|"
+    r"wants?\s+recommendations?)\b",
+    re.IGNORECASE,
+)
+
+
+def helper_in_mind_is_no(value: Any) -> bool:
+    """Whether the answer to "do you already have a helper in mind?" is a no."""
+    text = str(value or "").strip()
+    return bool(text) and bool(_HELPER_IN_MIND_NO.search(text)) and not re.match(
+        r"^\W*(?:yes|yeah|yup)\b", text, re.IGNORECASE)
+
+
+def wants_recommendations(collected: dict[str, Any] | None) -> bool:
+    return TRANSFER_HELPER_IN_MIND and helper_in_mind_is_no((collected or {}).get("helper_in_mind"))
+
+
 _RENEWING_POLICY = Gate(
     "insurance_need",
     ("renew", "renewal", "existing", "expiring", "expire", "current policy"),
@@ -1498,13 +1532,23 @@ SERVICE_FIELDS: dict[str, list[Field]] = {
             multiple_answers=False,
         ),
         # --- Releasing their own helper: these are about HER ---
+        # 28 Dec 2026 (TRANSFER_HELPER_IN_MIND): asked before her name, and
+        # her name only after a yes. Off, the name is gated on the direction
+        # alone, as before.
+        *([Field(
+            "helper_in_mind",
+            "helper in mind",
+            "Do you already have a helper in mind for the transfer?",
+            max_asks=2,
+            gate=_RELEASING_HELPER,
+        )] if TRANSFER_HELPER_IN_MIND else []),
         Field(
             "helper_name",
             "helper's name",
             "May I know the helper's name?",
             max_asks=2,
             optional=True,
-            gate=_RELEASING_HELPER,
+            gate=_HAS_HELPER_IN_MIND if TRANSFER_HELPER_IN_MIND else _RELEASING_HELPER,
         ),
         Field(
             "reason",
@@ -3334,6 +3378,7 @@ _DETAIL_LABELS = {
     "case_number": "Case",
     "full_name": "Name",
     "helper_name": "Helper",
+    "helper_in_mind": "Helper in mind",
     "email": "Email",
     "update_channel": "Prefers updates by",
     "contact_number": "Contact number",

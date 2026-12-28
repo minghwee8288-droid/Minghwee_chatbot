@@ -8,6 +8,7 @@ from typing import Any
 
 from app.config import settings
 from app.graph import guards
+from app.graph import kb_gap as _kb_gap
 from app.graph.guards import (
     asks_for_documents,
     COST_DEFERRAL_REPLY,
@@ -64,6 +65,7 @@ from app.graph.state import (
     AGENCY_INFO_INTENT,
     CANDIDATE_INTENT,
     ENQUIRY_INTENTS,
+    KB_QUESTION_INTENTS,
     MEDIA_INTENT,
     TICKET_ONLY_INTENTS,
     ConversationState,
@@ -534,6 +536,7 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
         }
 
     reply, token_present = _clean(raw)
+    cost_deferred = False
 
     # Never send a reply that has collapsed into repetition or is echoing the
     # prompt back at the client.
@@ -570,6 +573,7 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
         )
         reply = COST_DEFERRAL_REPLY
         token_present = True
+        cost_deferred = True
     else:
         # Two sentences. A third almost always turns out to be padding — the
         # explanation after the answer, or the offer of further help — and it is
@@ -699,6 +703,22 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
     needs_handover = (
         bool(state.get("needs_handover")) or token_present or weak_retrieval or ticket_only
     )
+
+    # 28 Dec 2026 (KB_GAP_OFFER_HANDOVER): a question the records do not answer
+    # gets the offer to connect them with our team, not a holding line and a
+    # bot_confused ticket. A yes raises the one ticket (intent_classifier).
+    kb_gap_offer = None
+    if (_kb_gap.KB_GAP_OFFER_HANDOVER and not ticket_only and not state.get("needs_handover")
+            and not cost_deferred
+            and not state.get("case_summary") and not finished and intent not in CHITCHAT_INTENTS
+            and intent in KB_QUESTION_INTENTS | {"other"}
+            and asks_something(state.get("incoming_text", ""))
+            and (weak_retrieval or token_present or _kb_gap.PROMISES_TO_COME_BACK.search(reply or ""))):
+        logger.info("Conversation %s: the records do not answer this - offering our team",
+                    state.get("conversation_id"))
+        kb_gap_offer = {"question": (state.get("incoming_text") or "").strip()[:500], "pending": None}
+        return {"reply": _kb_gap.OFFER, "needs_handover": False, "kb_gap_offer": kb_gap_offer,
+                "kb_gaps": [_kb_gap.gap_note(kb_gap_offer["question"])]}
 
     if weak_retrieval:
         # Nothing in the records supported this, so whatever the model wrote came

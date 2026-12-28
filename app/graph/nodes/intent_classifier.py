@@ -887,6 +887,11 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     done = _anything_else_done(state, message)
     if done is not None:
         return done
+    # 28 Dec 2026: the client's answer to "connect you with our team?" or to
+    # "continue with X first, or switch to Y?".
+    for answered in (_kb_gap_answer(state, message), _topic_switch_answer(state, message)):
+        if answered is not None:
+            return answered
 
     if needs_no_reply(message, history_text=state.get("history_text") or ""):
         logger.info(
@@ -1450,7 +1455,7 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     # Dec 2026 FIX 2-4: sending a helper home, a correction, a completed case.
     dec_update: dict[str, Any] = {}
     intent, service_type, dec_update = _after_the_model(
-        state, message, intent, service_type, active_service
+        state, message, intent, service_type, active_service, answer_only=answer_only
     )
 
     # Last, so none of the rules above that hold a live collection can hold this one.
@@ -1530,6 +1535,10 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     if clarify.VAGUE_ACTION_CLARIFY and not update.get("end_turn"):
         update.update(_clarify_decision(state, message, intent))
 
+    # 28 Dec 2026: an offer the client answered with something else is dropped.
+    for key in ("kb_gap_offer", "topic_switch_offer"):
+        if state.get(key) and key not in update:
+            update[key] = None
     logger.info(
         "Conversation %s classified as intent=%s service=%s confidence=%.2f",
         state.get("conversation_id"),
@@ -1581,6 +1590,8 @@ def _clarify_decision(state: ConversationState, message: str, intent: str) -> di
 # Each piece is behind its own switch (app/config.py); with all of them off
 # neither hook below changes anything.
 from app.graph import anything_else as _anything_else  # noqa: E402
+from app.graph import kb_gap as _kb_gap  # noqa: E402
+from app.graph import topic_switch as _topic_switch  # noqa: E402
 from app.graph import corrections as _corrections  # noqa: E402
 from app.graph import names as _names  # noqa: E402
 from app.graph import send_back as _send_back  # noqa: E402
@@ -1715,6 +1726,67 @@ def _confirm_reply(state: ConversationState, message: str) -> dict[str, Any] | N
             "intent_reasoning": "the client confirmed the details we showed them"}
 
 
+def _kb_gap_answer(state: ConversationState, message: str) -> dict[str, Any] | None:
+    """The reply to "Would you like me to connect you with our team now?"
+    (KB_GAP_OFFER_HANDOVER). Yes: one speak-to-staff ticket with the question
+    (action_clarifier, kind kb_gap_connect). No: acknowledged, the pending
+    intake question put again, the gap kept. Anything else clears the offer and
+    is handled as usual."""
+    pending = state.get("kb_gap_offer")
+    if not _kb_gap.KB_GAP_OFFER_HANDOVER or not isinstance(pending, dict):
+        return None
+    history = state.get("history_text") or ""
+    if not _kb_gap.offered(history):
+        return None
+    base = {"intent": state.get("intent") or "other", "service_type": state.get("service_type"),
+            "intent_confidence": 1.0, "kb_gaps": [_kb_gap.gap_note(pending.get("question") or "")]}
+    if _kb_gap.accepts(message):
+        logger.info("Conversation %s: the client wants our team for the unanswered question",
+                    state.get("conversation_id"))
+        return {**base, "clarify_action": "kb_gap_connect",
+                "staff_request": {"name": None, "asked": True, "reason": pending.get("question")},
+                "intent_reasoning": "accepted the offer to be connected with our team"}
+    if _kb_gap.declines(message):
+        logger.info("Conversation %s: the client declined our team - back to the open question",
+                    state.get("conversation_id"))
+        return {**base, "end_turn": True, "kb_gap_offer": None,
+                "reply": _kb_gap.declined_reply(pending.get("pending")),
+                "intent_reasoning": "declined the offer to be connected with our team"}
+    return None
+
+
+def _topic_switch_answer(state: ConversationState, message: str) -> dict[str, Any] | None:
+    """The reply to "continue with X first, or switch to Y?" (TOPIC_SWITCH_NATURAL)."""
+    pending = state.get("topic_switch_offer")
+    if not _topic_switch.TOPIC_SWITCH_NATURAL or not isinstance(pending, dict):
+        return None
+    history = state.get("history_text") or ""
+    if not _topic_switch.asked(history):
+        return None
+    current, new = pending.get("current"), pending.get("new")
+    picked = _topic_switch.choice(message, ticket_service.service_label(current),
+                                  ticket_service.service_label(new))
+    if picked == "switch" and new:
+        logger.info("Conversation %s: switching from %s to %s at the client's choice",
+                    state.get("conversation_id"), current, new)
+        return {"intent": new if new in ALL_INTENTS else "other", "service_type": new,
+                "intent_confidence": 1.0, "topic_switch_offer": None,
+                "intent_reasoning": "the client chose to switch service"}
+    if picked == "continue":
+        last_q = state.get("last_question") if isinstance(state.get("last_question"), dict) else {}
+        fields = {f.key: f for f in ticket_service.fields_for(current or "")}
+        field = fields.get(last_q.get("key") or "")
+        text = field.question if field else str(last_q.get("text") or "").strip().splitlines()[-1:] or ""
+        text = text if isinstance(text, str) else (text[0] if text else "")
+        logger.info("Conversation %s: continuing with %s at the client's choice",
+                    state.get("conversation_id"), current)
+        return {"intent": state.get("intent") or current or "other", "service_type": current,
+                "intent_confidence": 1.0, "end_turn": True, "topic_switch_offer": None,
+                "reply": _topic_switch.CONTINUE.format(question=text).strip(),
+                "intent_reasoning": "the client chose to continue the current request"}
+    return None
+
+
 def _anything_else_done(state: ConversationState, message: str) -> dict[str, Any] | None:
     """The client answering "anything else I can help you with?" with no more
     (ANYTHING_ELSE_ONCE): the fixed thank-you with the reference, once; after
@@ -1826,9 +1898,11 @@ _NOT_SEND_BACK = {"dispute_assault", ticket_service.MISSING_HELPER, ticket_servi
 
 def _after_the_model(
     state: ConversationState, message: str, intent: str, service_type: str | None,
-    active_service: str | None,
+    active_service: str | None, answer_only: bool = False,
 ) -> tuple[str, str | None, dict[str, Any]]:
     update: dict[str, Any] = {}
+    if answer_only:
+        update["answer_only"] = True
     last = last_bot_line(state.get("history_text") or "") or ""
 
     # FIX 2: sending her home, without a replacement.
@@ -1908,7 +1982,43 @@ def _after_the_model(
         logger.info("Conversation %s: %s is a completed case and the message is not about "
                     "it - no intake", state.get("conversation_id"), service_type)
         service_type, intent = None, ("other" if intent in SERVICE_INTENTS else intent)
+
+    # 28 Dec 2026 (TOPIC_SWITCH_NATURAL): a different service named outright
+    # while our intake question is pending is asked about once, not jumped to.
+    # Only an explicit ask (a service word plus a wanting word); never on a
+    # send-back (its own hold), a parked collection, or a question that is
+    # being answered (answer_only).
+    contact = effective_contact_type(state)
+    live = state.get("collected_service")
+    if (_topic_switch.TOPIC_SWITCH_NATURAL and not update.get("end_turn") and not answer_only_set(update)
+            and active_service and service_type and live == active_service
+            and active_service != _send_back.SEND_BACK
+            and ticket_service.resolve_service(service_type, contact)
+            != ticket_service.resolve_service(active_service, contact)
+            and ticket_service.fields_for(active_service)
+            and isinstance(state.get("last_question"), dict) and state["last_question"].get("key")
+            and service_type in SERVICE_INTENTS and service_type not in _NOT_SEND_BACK
+            and service_type not in (ticket_service.COMPLAINT, ticket_service.MISSING_HELPER)
+            and _named_service(message) and _WANTS_SERVICE.search(message)
+            and ticket_service.topic_key_for(active_service, contact, active_service)
+            not in (state.get("blocked_topics") or {})):
+        new = ticket_service.resolve_service(service_type, contact)
+        logger.info("Conversation %s: %r names %s while %s is mid-intake - asking continue or switch",
+                    state.get("conversation_id"), message[:60], new, active_service)
+        update.update({
+            "end_turn": True,
+            "reply": _topic_switch.question(ticket_service.service_label(active_service),
+                                            ticket_service.service_label(new)),
+            "topic_switch_offer": {"current": active_service, "new": new},
+        })
+        service_type = active_service
+        if active_service in ALL_INTENTS:
+            intent = active_service
     return intent, service_type, update
+
+
+def answer_only_set(update: dict[str, Any]) -> bool:
+    return bool(update.get("answer_only"))
 
 
 def named_service_or_none(message: str) -> str | None:

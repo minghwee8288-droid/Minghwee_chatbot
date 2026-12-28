@@ -413,7 +413,7 @@ async def ticket_creator(state: ConversationState) -> dict[str, Any]:
 def _staff_fields(state: ConversationState) -> dict[str, Any]:
     """Dec 2026 FIX 4: who the client asked to speak to (and why, when known),
     as top-level captured_info keys. Empty for any other ticket."""
-    if state.get("clarify_action") not in ("staff", "staff_reason"):
+    if state.get("clarify_action") not in ("staff", "staff_reason", "kb_gap_connect"):
         return {}
     pending = state.get("staff_request") or {}
     fields = {"requested_staff": pending.get("name") or "our team"}

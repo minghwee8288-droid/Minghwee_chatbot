@@ -293,7 +293,10 @@ def _reads_a_bracket(field) -> bool:
     text = " | ".join(field.options or ()) + " " + (field.question or "")
     return bool(_BRACKET.search(text))
 take = [f.key for f in t.applicable_fields("transfer_employer", {"transfer_direction": "taking on a transfer helper"})]
-rel  = [f.key for f in t.applicable_fields("transfer_employer", {"transfer_direction": "releasing my current helper"})]
+# 28 Dec 2026 (TRANSFER_HELPER_IN_MIND): her name follows a yes to "do you already
+# have a helper in mind?"; with the switch off the direction alone opens it.
+rel  = [f.key for f in t.applicable_fields("transfer_employer", {"transfer_direction": "releasing my current helper",
+                                                                **({"helper_in_mind": "yes"} if t.TRANSFER_HELPER_IN_MIND else {})})]
 dh_emp  = [f.key for f in t.applicable_fields("direct_hiring", {"helper_transfer_case": "yes"})]
 dh_free = [f.key for f in t.applicable_fields("direct_hiring", {"helper_transfer_case": "no"})]
 hire_src = next(f for f in t.SERVICE_FIELDS["new_hiring"] if f.key == "hire_source")
@@ -2097,7 +2100,8 @@ rows = [
  ("releasing a helper is still short",
   [f.key for f in t.missing_fields(
       "transfer_employer",
-      {"full_name": "V", "transfer_direction": "releasing my current helper"})],
+      {"full_name": "V", "transfer_direction": "releasing my current helper",
+       **({"helper_in_mind": "yes"} if t.TRANSFER_HELPER_IN_MIND else {})})],
   ["helper_name", "reason"]),
  # Reused from new_hiring, not copied - a reworded question must land in both.
  ("the take-on questions are new_hiring's own",

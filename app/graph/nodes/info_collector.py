@@ -83,6 +83,7 @@ from app.graph.prompts.templates import (
 )
 from app.graph.state import CLEAR_KEY, RESET_KEY, ConversationState, effective_contact_type
 from app.graph import corrections as _corrections
+from app.graph import kb_gap as _kb_gap
 from app.graph import names as _names
 from app.graph import send_back as _send_back
 from app.graph import confirm as _confirm
@@ -5413,6 +5414,38 @@ async def _send_back_reply(state: ConversationState, result: dict[str, Any], pas
     return f"{lead}\n\n{question}" if lead and len(lead) > 12 else f"{lead} {question}".strip()
 
 
+BIODATA_LINE = "Our team will share suitable helper biodatas with you."
+
+
+def with_biodata_line(reply: str) -> str:
+    """The biodata sentence before the handover line, else at the end."""
+    m = _ANNOUNCES_HANDOVER.search(reply or "")
+    if not m:
+        return (reply or "").rstrip() + "\n\n" + BIODATA_LINE
+    start = max(reply.rfind("\n", 0, m.start()) + 1,
+                reply.rfind(". ", 0, m.start()) + 2 if reply.rfind(". ", 0, m.start()) >= 0 else 0)
+    return reply[:start] + BIODATA_LINE + " " + reply[start:]
+
+
+def kb_gap_offer_for(state: ConversationState, result: dict[str, Any]) -> dict[str, Any] | None:
+    """28 Dec 2026 (KB_GAP_OFFER_HANDOVER): a side question the collector could
+    only promise to come back on becomes the offer to connect the client with
+    our team; the pending question is kept for the reply after theirs."""
+    reply = str(result.get("reply") or "")
+    last_q = result.get("last_question")
+    if (not _kb_gap.KB_GAP_OFFER_HANDOVER or not reply or result.get("info_complete")
+            or result.get("confirmation") or not isinstance(last_q, dict) or not last_q.get("key")
+            or not _ASKS_SOMETHING.search(state.get("incoming_text") or "")
+            or not _kb_gap.PROMISES_TO_COME_BACK.search(reply)
+            or float(state.get("rag_best_score") or 0.0) >= settings.rag_soft_floor):
+        return None
+    fields = {f.key: f for f in ticket_service.fields_for(result.get("collected_service")
+                                                           or state.get("service_type") or "")}
+    field = fields.get(last_q.get("key") or "")
+    pending = field.question if field else str(last_q.get("text") or "").strip()
+    return {"question": (state.get("incoming_text") or "").strip()[:500], "pending": pending}
+
+
 async def _info_collector(state: ConversationState) -> dict[str, Any]:
     """Records where a new request began, uncounts a question that was never
     sent, then collects (`_collect`)."""
@@ -5443,6 +5476,12 @@ async def _info_collector(state: ConversationState) -> dict[str, Any]:
             result = {**result, "asked_field_counts": counts}
     if "last_question" not in result:
         result = {**result, "last_question": None}
+    gap = kb_gap_offer_for(state, result)
+    if gap:
+        logger.info("Conversation %s: the records do not answer the side question - offering our team",
+                    state.get("conversation_id"))
+        result = {**result, "reply": _kb_gap.OFFER, "kb_gap_offer": gap,
+                  "kb_gaps": [_kb_gap.gap_note(gap["question"])]}
     # Step 6c: the answer to the style offer is remembered whichever path
     # this turn took (a question, a completed collection, the next field).
     if state.get("question_style") == "offered" and "question_style" not in result:
@@ -5696,6 +5735,24 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
     direction = _settled_transfer_direction(
         state, service_type, previous, collected
     )
+    # 28 Dec 2026 (TRANSFER_HELPER_IN_MIND): a helper named earlier answers
+    # "do you already have a helper in mind?"; a no files the recommendations
+    # note and opens the take-on questions (nationality and the rest).
+    if (ticket_service.TRANSFER_HELPER_IN_MIND and service_type == ticket_service.TRANSFER_EMPLOYER
+            and "helper_in_mind" in allowed_keys):
+        mind = str(collected.get("helper_in_mind") or "").strip()
+        if not mind and str(collected.get("helper_name") or "").strip() not in ("", UNANSWERED):
+            extracted = {**extracted, "helper_in_mind": "yes - named"}
+            collected = {**collected, "helper_in_mind": "yes - named"}
+        elif mind and ticket_service.helper_in_mind_is_no(mind):
+            fill = {"helper_in_mind": ticket_service.RECOMMENDATIONS_VALUE}
+            if not ticket_service._TAKING_ON_TRANSFER.state(collected) == "open":
+                fill["transfer_direction"] = "taking on a transfer helper"
+                direction = None
+                logger.info("Conversation %s: no helper in mind - collecting preferences for a transfer helper",
+                            state.get("conversation_id"))
+            extracted = {**extracted, **fill}
+            collected = {**collected, **fill}
     place = transfer_case_from_words(state, service_type, previous, collected)
     if place and "helper_transfer_case" in allowed_keys:
         logger.info("Conversation %s: direct-hire route read from their words: %s",
@@ -7635,6 +7692,12 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
     # about the price and nothing about the process, the documents or the
     # timing. Marked given, it would never be tried again - which is the
     # 2026-09-08 defect, in the branch added the same day the guard was.
+    # 28 Dec 2026 (TRANSFER_HELPER_IN_MIND): with no helper in mind the closing
+    # says our team will share suitable biodatas.
+    if (briefing_due and service_type == ticket_service.TRANSFER_EMPLOYER and reply.strip()
+            and reply.strip() != fallback.strip() and ticket_service.wants_recommendations(collected)
+            and "biodata" not in reply.lower()):
+        reply = with_biodata_line(reply)
     # 2 Nov home leave: the ticket is booked once our agent confirms, and a
     # travel date sooner than the usual time is said plainly.
     if briefing_due and service_type == "home_leave":

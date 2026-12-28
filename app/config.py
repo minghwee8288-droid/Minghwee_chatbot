@@ -387,6 +387,14 @@ class Settings(BaseSettings):
     intake_no_wrong_answers_removed: bool = True
     confirm_wording_v2: bool = True
     anything_else_once: bool = True
+    # 28 Dec 2026, client transfer-hire testing, each false = the earlier
+    # behaviour exactly. A transfer client is asked whether they have a helper
+    # in mind before her name is asked; a question the records do not answer
+    # gets an offer to connect them with our team instead of "I'll come back
+    # to you"; a service named mid-intake is asked about (continue or switch).
+    transfer_helper_in_mind: bool = True
+    kb_gap_offer_handover: bool = True
+    topic_switch_natural: bool = True
 
     # The WhatsApp Business app can send greeting and away messages by itself.
     # They arrive as outbound messages the bot did not send, which the agent

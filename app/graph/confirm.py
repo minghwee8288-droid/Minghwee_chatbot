@@ -62,6 +62,7 @@ LABELS = {
     "helper_room": "Her room",
     "pets": "Pets",
     "pet_detail": "Pet details",
+    "helper_in_mind": "Helper in mind",
     "preferred_nationality": "Nationality preferred",
     "helper_profile": "Age and experience",
     "hire_source": "First-timer or experienced",

@@ -132,6 +132,7 @@ _MM_PASSPORT_BRIEFING_REPLY = (
 # Thomas's removals, 2026-10-15 (ticket.ASK_*): the smoke states follow the switch.
 from app.services.ticket import ASK_RELIGION as _ASK_RELIGION  # noqa: E402
 from app.services.ticket import SPECIAL_REQUIREMENTS_Q_ENABLED as _SPECIAL_REQ  # noqa: E402
+from app.services.ticket import TRANSFER_HELPER_IN_MIND as _HELPER_IN_MIND  # noqa: E402 - 28 Dec 2026
 
 def _contact_pref_last(state: dict) -> dict:
     """15 Nov change 4: with ASK_CONTACT_PREFERENCE off, direct hire's last
@@ -1105,7 +1106,9 @@ CASES = [
       "_stub_extraction": {"transfer_direction": "transfer"},
       "_expect_collected": {"transfer_direction": "releasing your current helper"},
       "_forbid_prompt": "take on a transfer helper",
-      "_expect_prompt": "May I know the helper's name?"}),
+      # 28 Dec 2026 (TRANSFER_HELPER_IN_MIND): "a helper in mind?" comes before her name.
+      "_expect_prompt": ("Do you already have a helper in mind for the transfer?" if _HELPER_IN_MIND
+                         else "May I know the helper's name?")}),
     # ...and a message that decides nothing still gets the question. The rule
     # fails towards asking, so the control is the half that proves it has not
     # simply started guessing.

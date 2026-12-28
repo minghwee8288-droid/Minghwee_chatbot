@@ -4260,3 +4260,50 @@ another no-more after it gets no reply. The offer is never asked a second time i
 conversation: a later reply that carries it loses that sentence. A yes, a question or a new
 request after the closing is handled as before. The complaint templates' "Is there anything
 else about this that is worrying you?" is a different sentence and is untouched.
+
+## Client transfer-hire testing, 28 December (PENDING THOMAS APPROVAL)
+
+Three fixes, each behind a setting (default on; `false` = the earlier behaviour exactly).
+
+**A helper in mind** (`TRANSFER_HELPER_IN_MIND`). Before a transfer client is asked the
+helper's name, as the field `helper_in_mind` in the release branch:
+
+```
+Do you already have a helper in mind for the transfer?
+```
+
+A yes (or a helper named earlier, which skips the question) keeps "May I know the helper's
+name?". A no files `Helper in mind: Wants recommendations - no helper yet` on the ticket,
+opens the preference questions (nationality and the usual intake), and the closing message
+carries, before the handover line:
+
+```
+Our team will share suitable helper biodatas with you.
+```
+
+**A question the records do not answer** (`KB_GAP_OFFER_HANDOVER`). In place of "I'll check
+and come back to you", on an ordinary question and on a side question mid-intake:
+
+```
+I don't have the full details on this yet. Would you like me to connect you with our team now?
+```
+
+Yes raises one speak-to-staff ticket carrying the question (or adds it to the staff ticket
+already open) and replies "Sure, I've passed your question to our team, and they will get
+back to you shortly." followed, mid-intake, by "In the meantime, <the pending question>" and
+the reference. No replies "No problem. <the pending question>" (or "No problem. Let me know
+if there's anything else I can help with."), raises nothing, and the question is kept as a
+KB gap. No bot_confused ticket is raised when the offer is made.
+
+**Continue or switch** (`TOPIC_SWITCH_NATURAL`). A different service asked for outright
+while an intake question is pending ("actually I need to renew her work permit instead"):
+
+```
+Would you like to continue with <current service> first, or switch to <new service>?
+```
+
+"switch" (or naming the new service) starts the new service, keeping the details already
+collected; "continue" (or "first", "yes") gets "Sure, let's continue. <the pending question>".
+A side question is answered and the pending question re-asked in the same reply, as before.
+A name, or an answer that only mentions "home" or "leave", is never read as a switch; a
+send-back in progress keeps its own hold.

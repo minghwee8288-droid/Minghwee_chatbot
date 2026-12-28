@@ -438,6 +438,17 @@ class ConversationState(TypedDict, total=False):
     # Hours since Claire last introduced herself on this thread, set by the
     # webhook each turn (INTRO_ONCE); None when she has not.
     claire_intro_hours: float | None
+
+    # --- 28 Dec 2026 (app/graph/kb_gap.py, app/graph/topic_switch.py) ---
+    # The offer to connect the client with our team over a question the
+    # records do not answer ({"question", "pending"}), until they reply.
+    # Absent from _TURN_RESET.
+    kb_gap_offer: dict[str, Any] | None
+    # Questions the records could not answer, kept for the KB team (masked).
+    kb_gaps: Annotated[list[str], _merge_unique]
+    # "Continue with X first, or switch to Y?" ({"current", "new"}), until the
+    # client answers. Absent from _TURN_RESET.
+    topic_switch_offer: dict[str, Any] | None
     # 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): the summary shown before the closing,
     # {"service", "status": pending|confirmed, "changes"}. Absent from
     # _TURN_RESET; cleared on a switch. Never written with the switch off.

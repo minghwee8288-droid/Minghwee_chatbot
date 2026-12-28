@@ -16,6 +16,7 @@ import logging
 from typing import Any
 
 from app.graph import clarify, staff
+from app.graph import kb_gap as _kb_gap
 from app.graph.guards import claire_has_spoken
 from app.graph.reference import add_reference
 from app.graph.state import ConversationState, effective_contact_type
@@ -68,6 +69,27 @@ async def action_clarifier(state: ConversationState) -> dict[str, Any]:
         }
 
     kind = state.get("clarify_action") or "document"
+    # 28 Dec 2026 (KB_GAP_OFFER_HANDOVER): the client said yes to our team for
+    # a question the records do not answer. One speak-to-staff ticket with the
+    # question on it - or the staff ticket already open, never a second one.
+    if kind == "kb_gap_connect":
+        question = str((state.get("staff_request") or {}).get("reason") or message)
+        pending = (state.get("kb_gap_offer") or {}).get("pending")
+        existing = (state.get("blocked_topics") or {}).get(ticket_service.SPEAK_TO_STAFF) or {}
+        if existing.get("id"):
+            await ticket_service.add_follow_up(existing["id"], _kb_gap.summary(question))
+            logger.info("Conversation %s: unanswered question added to the open staff ticket %s",
+                        state.get("conversation_id"), existing.get("ticket_number"))
+            return {"pending_action": None, "kb_gap_offer": None, "staff_request": None,
+                    "needs_handover": False,
+                    "reply": add_reference(_kb_gap.connected_reply(pending),
+                                           existing.get("ticket_number"), history)}
+        logger.info("Conversation %s: unanswered question - raising a speak-to-staff ticket",
+                    state.get("conversation_id"))
+        return {"pending_action": None, "kb_gap_offer": None,
+                "action_summary": _kb_gap.summary(question),
+                "needs_handover": True, "handover_reason": "client_requested",
+                "reply": _kb_gap.connected_reply(pending)}
     # Dec 2026 FIX 4: "I need to talk to Shirley" - one question, one ticket,
     # no intake; then what it is about goes on that ticket (app/graph/staff.py).
     if kind == "staff":

@@ -5784,11 +5784,201 @@ async def scenario_dec28() -> None:
           in inspect.getsource(ico))
 
 
+async def scenario_dec28b() -> None:
+    """28 Dec 2026, the client's transfer-hire testing: a helper in mind before
+    her name (TRANSFER_HELPER_IN_MIND), the offer of our team over a question
+    the records do not answer (KB_GAP_OFFER_HANDOVER), and continue-or-switch
+    when another service is named mid-intake (TOPIC_SWITCH_NATURAL)."""
+    ico = importlib.import_module("app.graph.nodes.info_collector")
+    ac = importlib.import_module("app.graph.nodes.action_clarifier")
+    tc = importlib.import_module("app.graph.nodes.ticket_creator")
+    kg = importlib.import_module("app.graph.kb_gap")
+    ts = importlib.import_module("app.graph.topic_switch")
+    T = ticket_service
+    IN_MIND_Q = "Do you already have a helper in mind for the transfer?"
+    NAME_Q = "May I know the helper's name?"
+    check("Dec28b: the three switches are on by default",
+          settings.transfer_helper_in_mind and settings.kb_gap_offer_handover and settings.topic_switch_natural
+          and T.TRANSFER_HELPER_IN_MIND and kg.KB_GAP_OFFER_HANDOVER and ts.TOPIC_SWITCH_NATURAL)
+
+    # --- 1. Transfer: a helper in mind ---------------------------------------
+    tv = {"intent": "transfer", "service_type": "transfer", "confidence": 0.93}
+    prefs = {"requirement": "general housework", "household": "3 adults", "home_type": "HDB",
+             "home_size": "3 bedrooms 2 bathrooms", "helper_room": "own room", "pets": "no",
+             "preferred_nationality": "Indonesian", "helper_profile": "30-40, experienced",
+             "special_requirements": "no", "budget": "600", "rest_day": "weekly day off",
+             "referral_source": "Google"}
+    w = ConfirmWorld("transfer_employer", intent="transfer")
+    await w.turn("Hi, I want to transfer my current helper out to another employer", verdict=tv)
+    r, out = await w.turn("Kay Lim", ext={"full_name": "Kay Lim"}, verdict=tv)
+    check("Dec28b 1: a releasing transfer asks whether they have a helper in mind before her name",
+          IN_MIND_Q in (out[-1] if out else "") and NAME_Q not in " ".join(w.history))
+    r, out = await w.turn("no, I don't have anyone yet, please recommend someone",
+                          ext={"helper_in_mind": "no, please recommend someone"}, verdict=tv)
+    ci = r.get("collected_info") or {}
+    check("Dec28b 1: a no files the recommendations note and opens the preference questions",
+          ci.get("helper_in_mind") == T.RECOMMENDATIONS_VALUE
+          and T._TAKING_ON_TRANSFER.state(ci) == "open" and NAME_Q not in " ".join(w.history)
+          and (r.get("last_question") or {}).get("key") == "requirement")
+    r, out = await _finish(w, prefs, verdict=tv, limit=16)
+    r, out = await w.turn("yes", verdict=tv)
+    closing = out[-1] if out else ""
+    check("Dec28b 1: ...the closing says our team will share suitable biodatas, one ticket noting it",
+          "biodata" in closing.lower() and len(w.tickets) == 1
+          and "recommendations" in str(w.tickets[0].get("captured_info") or {}).lower()
+          and NAME_Q not in " ".join(w.history) and r.get("info_complete"))
+    check("Dec28b 1: ...with the biodata line before the handover sentence",
+          closing.lower().index("biodata") < closing.index("live agent") if "live agent" in closing else "biodata" in closing.lower())
+    w2 = ConfirmWorld("transfer_employer", intent="transfer")
+    await w2.turn("Hi, I want to transfer my current helper out to another employer", verdict=tv)
+    await w2.turn("Kay Lim", ext={"full_name": "Kay Lim"}, verdict=tv)
+    r, out = await w2.turn("yes", ext={"helper_in_mind": "yes"}, verdict=tv)
+    check("Dec28b 1: a yes is followed by her name, as before", NAME_Q in (out[-1] if out else ""))
+    w3 = ConfirmWorld("transfer_employer", intent="transfer")
+    await w3.turn("I want to release my current helper Siti to another employer",
+                  ext={"helper_name": "Siti"}, verdict=tv)
+    r, out = await w3.turn("Kay Lim", ext={"full_name": "Kay Lim"}, verdict=tv)
+    check("Dec28b 1: a helper named earlier skips the question and is read as 'yes - named'",
+          IN_MIND_Q not in " ".join(w3.history) and (r.get("collected_info") or {}).get("helper_in_mind") == "yes - named"
+          and NAME_Q not in " ".join(w3.history))
+    take = [f.key for f in T.applicable_fields("transfer_employer", {"transfer_direction": "taking on a transfer helper"})]
+    check("Dec28b 1: an employer taking a helper on is never asked either question",
+          "helper_in_mind" not in take and "helper_name" not in take)
+    check("Dec28b 1: the no-reading", all(T.helper_in_mind_is_no(x) for x in (
+        "no", "No, I don't have anyone yet", "not yet, can you recommend", "nope")) and not any(
+        T.helper_in_mind_is_no(x) for x in ("yes", "yes her name is Siti", "yes - named")))
+
+    # --- 2. KB gap: the offer, yes and no -----------------------------------
+    _rg_mod = importlib.import_module("app.graph.nodes.response_generator")
+    q = "What happens if my helper changes her mind after the transfer application is submitted?"
+    hello = "Client: hi\nYou: Hi, I'm Claire, Ming Hwee's AI assistant. How can I help you today?"
+    base = {"conversation_id": 1, "phone": CLIENT, "contact_type": "employer", "intent": "general_question",
+            "service_type": None, "incoming_text": q, "history_text": hello, "rag_matches": [],
+            "rag_context": "", "rag_best_score": 0.21, "blocked_topics": {}, "collected_info": {}}
+    async def model(*a, **kw):
+        return "I'll check that with the team and come back to you."
+    with patch.object(_rg_mod, "complete", new=model):
+        out = await _rg_mod.response_generator(dict(base))
+    check("Dec28b 2: a question the records do not answer gets the offer, no handover, the gap kept",
+          out.get("reply") == kg.OFFER and not out.get("needs_handover")
+          and (out.get("kb_gap_offer") or {}).get("question") == q and out.get("kb_gaps"))
+    with patch.object(_rg_mod, "complete", new=model), patch.object(kg, "KB_GAP_OFFER_HANDOVER", False):
+        old = await _rg_mod.response_generator(dict(base))
+    check("Dec28b 2 off: the holding line and the handover, as before",
+          old.get("reply") != kg.OFFER and old.get("needs_handover"))
+    # the collector's side question that could only promise to come back
+    inner = {"reply": "I'll confirm that with the team and come back to you. May I know your name?",
+             "last_question": {"key": "full_name", "text": "May I know your name?"},
+             "collected_service": "new_hiring", "collected_info": {}}
+    cstate = {"conversation_id": 1, "phone": CLIENT, "contact_type": "employer", "intent": "new_hiring",
+              "service_type": "new_hiring", "collected_service": "new_hiring", "incoming_text": q,
+              "history_text": hello, "rag_best_score": 0.1, "rag_matches": [], "collected_info": {}}
+    with patch.object(ico, "_collect", new=AsyncMock(return_value=dict(inner))):
+        res = await ico._info_collector(dict(cstate))
+    check("Dec28b 2: mid-intake, the same offer replaces 'I'll come back to you', the pending question kept",
+          res.get("reply") == kg.OFFER and (res.get("kb_gap_offer") or {}).get("pending") == "May I know your name?")
+    with patch.object(ico, "_collect", new=AsyncMock(return_value=dict(inner))), \
+            patch.object(kg, "KB_GAP_OFFER_HANDOVER", False):
+        res0 = await ico._info_collector(dict(cstate))
+    check("Dec28b 2 off: the collector's reply goes out as written", res0.get("reply") == inner["reply"])
+    with patch.object(ico, "_collect", new=AsyncMock(return_value={**inner, "reply": "Got it. May I know your name?"})):
+        res1 = await ico._info_collector(dict(cstate))
+    check("Dec28b 2: a side question the collector answered is not turned into the offer",
+          res1.get("reply") == "Got it. May I know your name?")
+
+    async def classify(text, history, verdict=None, **extra):
+        state = {"conversation_id": 1, "phone": CLIENT, "contact_type": "employer",
+                 "incoming_text": text, "history_text": history, "blocked_topics": {}, **extra}
+        v = verdict or {"intent": "other", "service_type": None, "confidence": 0.5}
+        with patch.object(_ic, "complete_json", new=AsyncMock(return_value=v)):
+            return await _ic.intent_classifier(state)
+    offered = hello + f"\nClient: {q}\nYou: {kg.OFFER}"
+    gap = {"question": q, "pending": "May I know your name?"}
+    yes = await classify("yes please", offered, kb_gap_offer=gap, service_type="new_hiring")
+    check("Dec28b 2: 'yes please' to the offer -> the connect action with the question on it",
+          yes.get("clarify_action") == "kb_gap_connect" and (yes.get("staff_request") or {}).get("reason") == q)
+    no = await classify("no thanks", offered, kb_gap_offer=gap, service_type="new_hiring")
+    check("Dec28b 2: 'no thanks' -> 'No problem.' and the pending question, no ticket, the gap recorded",
+          no.get("end_turn") and no.get("reply") == "No problem. May I know your name?"
+          and no.get("kb_gap_offer") is None and no.get("kb_gaps"))
+    other = await classify("what about the fee?", offered, kb_gap_offer=gap, service_type="new_hiring",
+                           verdict={"intent": "fee_enquiry", "service_type": "fee_enquiry", "confidence": 0.9})
+    check("Dec28b 2: anything else drops the offer and is handled as usual",
+          not other.get("end_turn") and not other.get("clarify_action") and other.get("kb_gap_offer") is None)
+    astate = {"conversation_id": 1, "phone": CLIENT, "contact_type": "employer", "incoming_text": "yes please",
+              "history_text": offered, "clarify_action": "kb_gap_connect", "blocked_topics": {},
+              "staff_request": {"name": None, "asked": True, "reason": q}, "kb_gap_offer": gap}
+    a = await ac.action_clarifier(dict(astate))
+    check("Dec28b 2: the connect action raises one handover with the question, and re-asks the pending question",
+          a.get("needs_handover") and q[:40] in str(a.get("action_summary")) and a.get("reply", "").startswith(kg.CONNECTED)
+          and "may I know your name?" in a.get("reply", "") and a.get("kb_gap_offer") is None)
+    check("Dec28b 2: ...filed as a speak-to-staff ticket",
+          tc._staff_fields({**astate}).get("requested_staff") == "our team")
+    follow = []
+    async def add_follow_up(ticket_id, text):
+        follow.append((ticket_id, text))
+    with patch.object(ac.ticket_service, "add_follow_up", new=add_follow_up):
+        a2 = await ac.action_clarifier({**astate, "blocked_topics": {
+            T.SPEAK_TO_STAFF: {"id": "t-9", "ticket_number": "CB-2026-0700", "status": "open"}}})
+    check("Dec28b 2: with a staff ticket already open the question joins it - no second ticket",
+          not a2.get("needs_handover") and follow and follow[0][0] == "t-9" and "CB-2026-0700" in a2.get("reply", ""))
+    check("Dec28b 2: the yes/no reading",
+          all(kg.accepts(x) for x in ("yes", "yes please", "sure", "ok", "please connect me"))
+          and all(kg.declines(x) for x in ("no", "no thanks", "not now", "it's ok"))
+          and not kg.accepts("no") and not kg.declines("yes") and not kg.accepts("what about the fee?"))
+
+    # --- 3. Topic switch ------------------------------------------------------
+    mid = hello + "\nClient: Bella\nYou: Thanks Bella. What would you mainly need help with?"
+    live = {"service_type": "new_hiring", "collected_service": "new_hiring",
+            "collected_info": {"full_name": "Bella"}, "asked_field_counts": {"full_name": 1, "requirement": 1},
+            "last_question": {"key": "requirement", "text": "What would you mainly need help with?"}}
+    rv = {"intent": "renewal", "service_type": "renewal", "confidence": 0.92}
+    sw = await classify("actually I need to renew my current helper's work permit instead", mid, verdict=rv, **live)
+    want_q = ts.question(T.service_label("new_hiring"), T.service_label("renewal"))
+    check("Dec28b 3: another service named mid-intake is asked about once, the collection kept",
+          sw.get("end_turn") and sw.get("reply") == want_q and sw.get("service_type") == "new_hiring"
+          and (sw.get("topic_switch_offer") or {}).get("new") == "renewal")
+    asked_h = mid + "\nClient: actually I need to renew my current helper's work permit instead\nYou: " + want_q
+    offer = {"current": "new_hiring", "new": "renewal"}
+    pick = await classify("switch to the renewal", asked_h, topic_switch_offer=offer, **live)
+    check("Dec28b 3: 'switch' moves the service, the collector will carry the name",
+          pick.get("service_type") == "renewal" and not pick.get("end_turn") and pick.get("topic_switch_offer") is None)
+    cont = await classify("continue with the hiring first", asked_h, topic_switch_offer=offer, **live)
+    req_q = next(f.question for f in T.fields_for("new_hiring") if f.key == "requirement")
+    check("Dec28b 3: 'continue' re-asks the pending question",
+          cont.get("end_turn") and cont.get("reply") == f"Sure, let's continue. {req_q}"
+          and cont.get("service_type") == "new_hiring")
+    ans = await classify("her passport expires next March", mid,
+                         verdict={"intent": "passport_renewal", "service_type": "passport_renewal", "confidence": 0.8}, **live)
+    check("Dec28b 3: an answer that merely mentions a service word is not asked continue-or-switch",
+          not ans.get("topic_switch_offer") and "or switch to" not in (ans.get("reply") or ""))
+    sb_h = hello + "\nClient: I want to send my helper home\nYou: Understood. Could I have your name, please?"
+    sb = await classify("Greta. She needs to leave and go home to her family", sb_h,
+                        verdict={"intent": "home_leave", "service_type": "home_leave", "confidence": 0.94},
+                        service_type="send_back", collected_service="send_back", collected_info={},
+                        asked_field_counts={"full_name": 1},
+                        last_question={"key": "full_name", "text": "Could I have your name, please?"})
+    check("Dec28b 3: a send-back name reply with 'home' and 'leave' stays a send-back, no switch question",
+          sb.get("service_type") == "send_back" and not sb.get("topic_switch_offer") and not sb.get("end_turn"))
+    with patch.object(ts, "TOPIC_SWITCH_NATURAL", False):
+        old = await classify("actually I need to renew my current helper's work permit instead", mid, verdict=rv, **live)
+    check("Dec28b 3 off: the named service wins at once, as before",
+          old.get("service_type") == "renewal" and not old.get("end_turn"))
+    check("Dec28b 3: the choice reading",
+          ts.choice("switch", "hiring a new helper", "a work permit renewal") == "switch"
+          and ts.choice("let's continue", "hiring a new helper", "a work permit renewal") == "continue"
+          and ts.choice("the renewal one", "hiring a new helper", "a work permit renewal") == "switch"
+          and ts.choice("hmm", "hiring a new helper", "a work permit renewal") is None)
+
+
 @contextlib.contextmanager
 def _dec28_off():
     """The 28 Dec fixes switched off: every earlier scenario describes 103c716."""
     _ae = importlib.import_module("app.graph.anything_else")
-    with patch.object(_ae, "ANYTHING_ELSE_ONCE", False):
+    _kg = importlib.import_module("app.graph.kb_gap")
+    _ts = importlib.import_module("app.graph.topic_switch")
+    with patch.object(_ae, "ANYTHING_ELSE_ONCE", False), patch.object(_kg, "KB_GAP_OFFER_HANDOVER", False), \
+            patch.object(_ts, "TOPIC_SWITCH_NATURAL", False):
         yield
 
 
@@ -5865,9 +6055,9 @@ async def main() -> int:
                      scenario_send_back_format, scenario_live_3766,
                      _as_of_c1750d3(scenario_complaint_dec18), _before_name_first(scenario_complaint_followups),
                      _before_name_first(scenario_p1_pending), scenario_name_first, scenario_dec21b,
-                     scenario_dec21c, scenario_adlc_fixes, scenario_dec28):
+                     scenario_dec21c, scenario_adlc_fixes, scenario_dec28, scenario_dec28b):
         try:
-            if scenario is scenario_dec28:
+            if scenario in (scenario_dec28, scenario_dec28b):
                 await scenario()
             elif scenario is scenario_adlc_fixes:
                 with _dec28_off():
