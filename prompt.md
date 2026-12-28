@@ -3779,7 +3779,7 @@ and after the answer, Thomas's approved message:
 ```
 Thanks for sharing, <Name>. To match you accurately, I'd like to understand your household and requirements a little better. This helps us recommend helpers who suit your family from the start, so you save time later.
 
-I'll ask one question at a time, and there are no wrong answers. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions.
+I'll ask one question at a time. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions.
 
 Since you need help with <their answer>, could you start by telling me <first question>?
 ```
@@ -3803,7 +3803,7 @@ clauses in the 15 November table:
 ```
 Thanks, <Name>. To <purpose>, I'd like to ask you a few quick questions.
 
-I'll ask one question at a time, and there are no wrong answers. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions.
+I'll ask one question at a time. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions.
 
 <first question>
 ```
@@ -3917,7 +3917,7 @@ APPROVAL, every line in this section:
 Thanks, <first name>. Here's what I have:
 1. <Label>: <their answer>
 2. ...
-Is everything correct? Just reply "yes", or tell me what you'd like to change.
+Please check if the details I gathered above are correct. If everything is accurate, please type "Yes" for our confirmation. If there is something missing or a point you would like to rectify, please correct me on it.
 ```
 
 Labels are short ("Help needed", "Children", "Household", "Home", "Pets",
@@ -3952,7 +3952,7 @@ The client's reply:
   ```
   Updated. Here's what I have now:
   1. ...
-  Is everything correct? Just reply "yes", or tell me what you'd like to change.
+  Please check if the details I gathered above are correct. If everything is accurate, please type "Yes" for our confirmation. If there is something missing or a point you would like to rectify, please correct me on it.
   ```
   A detail the change opens ("we have a dog" -> what kind) is in the list as
   `Not provided` rather than asked on its own.
@@ -4226,3 +4226,37 @@ phone?", "I want to make sure you're okay. Is the person who hurt you nearby rig
 leave the house if you need to?" - an unsafe answer gets the existing handling (not safe to chat:
 the NOT-SAFE message and the best time to contact; cannot leave: the P1 message). Non-physical
 complaints (verbal, food, salary) skip them.
+
+## Ming Hwee's wording fixes of 28 December (APPROVED)
+
+Three changes the client asked for in their own words, each behind a setting (default on;
+`false` = the earlier behaviour exactly).
+
+**No "there are no wrong answers"** (`INTAKE_NO_WRONG_ANSWERS_REMOVED`). The style line of
+every intake message (new hire's and the other services') is now:
+
+```
+I'll ask one question at a time. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions.
+```
+
+**The question under the details list** (`CONFIRM_WORDING_V2`), on the first list and on
+every "Here's what I have now:" list; a bare yes, ok or a thumbs-up still confirms:
+
+```
+Please check if the details I gathered above are correct. If everything is accurate, please type "Yes" for our confirmation. If there is something missing or a point you would like to rectify, please correct me on it.
+```
+
+**"Anything else?" asked once** (`ANYTHING_ELSE_ONCE`). Live, the client replied "nil" to the
+closing's "In the meantime, is there anything else I can help you with?" and was asked it
+again. A no-more reply to that offer ("nil", "no", "nothing", "no thanks", "that's all",
+"ok thanks", "thank you") gets, once, with the chat's ticket reference:
+
+```
+Your reference number is `CB-2026-NNNN`. Thank you and have a nice day.
+```
+
+or, with no ticket in the chat, `Thank you and have a nice day.`; a bare thanks, ok or
+another no-more after it gets no reply. The offer is never asked a second time in one
+conversation: a later reply that carries it loses that sentence. A yes, a question or a new
+request after the closing is handled as before. The complaint templates' "Is there anything
+else about this that is worrying you?" is a different sentence and is untouched.

@@ -31,7 +31,17 @@ CONFIRM_SERVICES = frozenset({
 # Two rounds of changes; on the third the change is applied and the request closes.
 MAX_CHANGE_ROUNDS = 2
 
-QUESTION = 'Is everything correct? Just reply "yes", or tell me what you\'d like to change.'
+# 28 Dec 2026 (CONFIRM_WORDING_V2, Ming Hwee's wording, APPROVED): the question
+# under the details list, first list and "Here's what I have now:" list alike.
+# The yes/ok/thumbs-up reading (confirms) is unchanged. False = the 16 Dec line.
+CONFIRM_WORDING_V2 = settings.confirm_wording_v2
+_QUESTION_V1 = 'Is everything correct? Just reply "yes", or tell me what you\'d like to change.'
+_QUESTION_V2 = (
+    'Please check if the details I gathered above are correct. If everything is accurate, '
+    'please type "Yes" for our confirmation. If there is something missing or a point you '
+    'would like to rectify, please correct me on it.'
+)
+QUESTION = _QUESTION_V2 if CONFIRM_WORDING_V2 else _QUESTION_V1
 UPDATED = "Updated."
 WHAT_TO_CHANGE = "No problem — what would you like to change?"
 NOT_PROVIDED = "Not provided"

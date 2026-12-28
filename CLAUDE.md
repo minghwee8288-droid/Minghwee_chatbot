@@ -859,6 +859,9 @@ because the lead is opened early and the ticket is created much later.
 | "My employer" plus a complaint word is a complaint, never an employer intake | `complaint_triage.helper_complaint_in` + the forced assessment and the `_master_employer` gate in `decide_turn` (`HELPER_COMPLAINT_NET`); `_NO_FOOD` reads "not giving me food" | Eval: "my employer is not giving me food" from a helper's number was run as a new-hire intake one run in three (the model said none). Food / pay / rest-day / verbal / hit / threatened beside "my employer / ma'am / boss / sir": the keyword floor's level, else P3; an employer record on the number does not stop it. "My employer wants to renew my permit" is not one. |
 | Her own account never re-grades a case on the model's word alone | `complaint_triage._regrade_allowed` in `_next_step` and the name-reply branch (`NO_REGRADE_ON_ACCOUNT`) | Eval: "she shouted at me yesterday" on a P3 verbal case was graded P2 verbal by the model, so the P2 template and "Is it safe to chat?" went out after safety was settled. On an open case a higher grade is kept only if the keyword net hits or the new type is physical, sexual, confinement, threat or medical. |
 | A fee answer mid-intake re-asks the pending question | `response_generator.with_pending_question` (`REASK_AFTER_FEE_ANSWER`) | Eval: a fee question during a new-hire intake was answered and the collector's pending question was not asked again. When the money branch's reply asks nothing, the pending field's own written question is appended. |
+| No intake message says "there are no wrong answers" | `info_collector.INTAKE_STYLE_LINE` (`INTAKE_NO_WRONG_ANSWERS_REMOVED`) | Ming Hwee, 28 Dec 2026: the style line of `INTAKE_MESSAGE` and `INTAKE_OTHER_MESSAGE` is "I'll ask one question at a time. If you'd rather answer everything in one go, just let me know and I'll send you the full list of questions." Asserted over every service with fields. |
+| The details list asks in the client's words | `confirm.QUESTION` (`CONFIRM_WORDING_V2`) | "Please check if the details I gathered above are correct. If everything is accurate, please type "Yes" for our confirmation. If there is something missing or a point you would like to rectify, please correct me on it." - under the first list and every "Here's what I have now:" list. `confirms()` (yes / ok / thumbs-up) is unchanged. |
+| "Anything else?" is asked once, and a no-more reply to it is thanked once | `app/graph/anything_else.py` from `intent_classifier._anything_else_done` and `graph.run_turn` (`ANYTHING_ELSE_ONCE`) | Live: "nil" to the closing's offer went to the model and the offer was asked again. A whole message of no-more or thanks words ("nil", "no", "nothing", "no thanks", "that's all", "ok thanks", "thank you") while our last message carries "anything else I can help" gets "Your reference number is `CB-…`. Thank you and have a nice day." (the last reference we sent, else the newest parked ticket's; without one, the thanks alone), as a fixed `end_turn` reply; a bare thanks, ok or no-more after that is silence. A yes, a bare ok, a question or a request is never read here. Any later reply carrying the offer loses that sentence in `run_turn`; the complaint templates (fixed replies, "anything else about this that is worrying you?") are untouched. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1306,6 +1309,9 @@ Easy to get wrong:
   (default True; False, with `COMPLAINT_NAME_FIRST` True, = 0e7de5e), and
   `complaint_triage.COMPLAINT_P2_SAFETY_CHECKS` (default True; False = 7222625: no Q3-Q5 on a
   physical-harm complaint before the name).
+  Ming Hwee's wording fixes of 28 Dec (built 2026-12-28), settings read from env at import,
+  default true, `false` = 103c716 exactly: `INTAKE_NO_WRONG_ANSWERS_REMOVED`,
+  `CONFIRM_WORDING_V2`, `ANYTHING_ELSE_ONCE`.
   The eval fixes of 21 Dec (ddc9b05's four failures), default True, False = ddc9b05:
   `complaint_triage.P2_REFERENCE_ONCE`, `complaint_triage.HELPER_COMPLAINT_NET`,
   `complaint_triage.NO_REGRADE_ON_ACCOUNT`, `response_generator.REASK_AFTER_FEE_ANSWER`.
@@ -2903,6 +2909,22 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 
 Append here, newest first. One entry per behavioural change.
 
+- **2026-12-28** - **Ming Hwee's three wording/behaviour fixes (client-approved wording), each
+  behind its own setting** (`INTAKE_NO_WRONG_ANSWERS_REMOVED`, `CONFIRM_WORDING_V2`,
+  `ANYTHING_ELSE_ONCE`; default true, false = 103c716). (1) "and there are no wrong answers"
+  is out of the style line of every intake message. (2) The question under the details list
+  (first and updated) is their sentence; yes/ok/thumbs-up still confirm. (3) Live, "nil" to
+  the closing's "anything else I can help you with?" was asked the question again: a no-more
+  or thanks reply to the offer now gets "Your reference number is `CB-…`. Thank you and have
+  a nice day." once (new `app/graph/anything_else.py`, a fixed `end_turn` reply from the
+  classifier before `needs_no_reply`), a further bare thanks/ok is silence, and `run_turn`
+  removes the offer sentence from any later reply once it has been asked. Rules in section 5,
+  wording in prompt.md (APPROVED). Verified: `selfcheck_golive` 748 -> 773 (`scenario_dec28`:
+  every service's intake message built, the list and the updated list through the real graph
+  with "yes" closing on one ticket, "nil" / "ok thanks" -> one thank-you, then silence, a new
+  request handled, the switches off; every earlier scenario runs with `ANYTHING_ELSE_ONCE`
+  off), `selfcheck_flows` ALL PASS (3 new rows), `smoke_nodes` ALL PASS, `selfcheck_adlc`
+  52/52. Eval set (real model, OpenRouter only, once): **44 of 44 (100%)**, `results/2026-12-28.md`. Not deployed.
 - **2026-12-21** - **The four eval findings of ddc9b05 fixed, each behind its own switch**
   (`P2_REFERENCE_ONCE`, `HELPER_COMPLAINT_NET`, `NO_REGRADE_ON_ACCOUNT` in `complaint_triage`;
   `REASK_AFTER_FEE_ANSWER` in `response_generator`; all default True, False = ddc9b05). Rules in

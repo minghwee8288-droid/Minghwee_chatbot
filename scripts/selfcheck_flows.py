@@ -6374,6 +6374,30 @@ rows += [
    "never as a numbered step" in _ic_b.URGENT_LEAVE_NOTE
    and "Do NOT promise" in _ic_b.URGENT_LEAVE_NOTE),
   (True, True, False, True, True)),
+ # 28 Dec 2026, Ming Hwee's wording (APPROVED): no "there are no wrong answers"
+ # in any intake message; the client's question under the details list; the
+ # "anything else?" offer asked once. Each behind a setting, default on.
+ ("Dec28: no intake message says 'there are no wrong answers'",
+  ("no wrong answers" in _ic_b.INTAKE_MESSAGE, "no wrong answers" in _ic_b.INTAKE_OTHER_MESSAGE,
+   _ic_b.INTAKE_STYLE_LINE == ("I'll ask one question at a time. If you'd rather answer everything "
+                               "in one go, just let me know and I'll send you the full list of questions."),
+   _ic_b.INTAKE_NO_WRONG_ANSWERS_REMOVED, "no wrong answers" in _ic_b._STYLE_LINE_OLD),
+  (False, False, True, True, True)),
+ ("Dec28: the details list asks in Ming Hwee's words, and 'yes' still confirms",
+  (importlib.import_module("app.graph.confirm").QUESTION.startswith("Please check if the details I gathered above are correct."),
+   importlib.import_module("app.graph.confirm").QUESTION.endswith("please correct me on it."),
+   importlib.import_module("app.graph.confirm").CONFIRM_WORDING_V2,
+   importlib.import_module("app.graph.confirm")._QUESTION_V1.startswith("Is everything correct?"),
+   tuple(importlib.import_module("app.graph.confirm").confirms(t) for t in ("yes", "Yes", "ok", "correct", "no"))),
+  (True, True, True, True, (True, True, True, True, False))),
+ ("Dec28: a no-more reply to 'anything else?' is read; yes, a bare ok and a request are not",
+  (tuple(importlib.import_module("app.graph.anything_else").is_no_more(t) for t in (
+      "nil", "no", "nothing", "no thanks", "that's all", "ok thanks", "thank you",
+      "yes", "ok", "no, one more thing", "any update?", "I want to renew her passport")),
+   importlib.import_module("app.graph.anything_else").ANYTHING_ELSE_ONCE,
+   importlib.import_module("app.graph.anything_else").THANKS),
+  ((True, True, True, True, True, True, True, False, False, False, False, False), True,
+   "Thank you and have a nice day.")),
 ]
 
 bad = 0

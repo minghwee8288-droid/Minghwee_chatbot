@@ -881,6 +881,12 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     reask = _ack_reask(state, message)
     if reask is not None:
         return reask
+    # 28 Dec 2026 (ANYTHING_ELSE_ONCE): "nil" / "no thanks" / "thank you" to our
+    # "anything else I can help you with?" gets the reference and "Thank you and
+    # have a nice day." once; a bare thanks or ok after that is left alone.
+    done = _anything_else_done(state, message)
+    if done is not None:
+        return done
 
     if needs_no_reply(message, history_text=state.get("history_text") or ""):
         logger.info(
@@ -1574,6 +1580,7 @@ def _clarify_decision(state: ConversationState, message: str, intent: str) -> di
 # --- Dec 2026: Thomas's testing (29 Nov - 15 Dec) ---------------------------
 # Each piece is behind its own switch (app/config.py); with all of them off
 # neither hook below changes anything.
+from app.graph import anything_else as _anything_else  # noqa: E402
 from app.graph import corrections as _corrections  # noqa: E402
 from app.graph import names as _names  # noqa: E402
 from app.graph import send_back as _send_back  # noqa: E402
@@ -1706,6 +1713,30 @@ def _confirm_reply(state: ConversationState, message: str) -> dict[str, Any] | N
     return {"intent": state.get("intent") or service, "service_type": service,
             "intent_confidence": 1.0,
             "intent_reasoning": "the client confirmed the details we showed them"}
+
+
+def _anything_else_done(state: ConversationState, message: str) -> dict[str, Any] | None:
+    """The client answering "anything else I can help you with?" with no more
+    (ANYTHING_ELSE_ONCE): the fixed thank-you with the reference, once; after
+    it, a bare thanks, ok or another no-more is silence. A real request, a
+    question or a yes is never read here (live, Dec 2026: "nil" went to the
+    model and the offer was asked again)."""
+    if not _anything_else.ANYTHING_ELSE_ONCE:
+        return None
+    history = state.get("history_text") or ""
+    if _anything_else.thanks_sent(history) and (
+            _anything_else.is_no_more(message) or is_pure_acknowledgement(message)):
+        logger.info("Conversation %s: %r after the thank-you line - staying silent",
+                    state.get("conversation_id"), message[:30])
+        return {"suppress_reply": True, "reply": ""}
+    if not _anything_else.offer_pending(history) or not _anything_else.is_no_more(message):
+        return None
+    reply = _anything_else.thanks_reply(history, state.get("blocked_topics"))
+    logger.info("Conversation %s: %r answers 'anything else?' - the thank-you line",
+                state.get("conversation_id"), message[:30])
+    return {"intent": state.get("intent") or "other", "service_type": state.get("service_type"),
+            "intent_confidence": 1.0, "end_turn": True, "reply": reply,
+            "intent_reasoning": "nothing more after the closing - thanked once"}
 
 
 def _ack_reask(state: ConversationState, message: str) -> dict[str, Any] | None:

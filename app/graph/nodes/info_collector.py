@@ -2526,19 +2526,30 @@ INTAKE_HELP_QUESTION = (
     "What would you mainly need help with — childcare, eldercare, general housework "
     "and cooking, or a combination?"
 )
+# 28 Dec 2026 (INTAKE_NO_WRONG_ANSWERS_REMOVED, Ming Hwee's wording, APPROVED):
+# "and there are no wrong answers" is gone from the style line of every intake
+# message. False = the 19 Nov line, as before.
+INTAKE_NO_WRONG_ANSWERS_REMOVED = settings.intake_no_wrong_answers_removed
+_STYLE_LINE_OLD = (
+    "I'll ask one question at a time, and there are no wrong answers. If you'd rather answer "
+    "everything in one go, just let me know and I'll send you the full list of questions."
+)
+_STYLE_LINE_NEW = (
+    "I'll ask one question at a time. If you'd rather answer everything in one go, just let me "
+    "know and I'll send you the full list of questions."
+)
+INTAKE_STYLE_LINE = _STYLE_LINE_NEW if INTAKE_NO_WRONG_ANSWERS_REMOVED else _STYLE_LINE_OLD
 INTAKE_MESSAGE = (
     "Thanks for sharing, {name}.{empathy} To match you accurately, I'd like to understand your "
     "household and requirements a little better. This helps us recommend helpers who suit your "
     "family from the start, so you save time later.\n\n"
-    "I'll ask one question at a time, and there are no wrong answers. If you'd rather answer "
-    "everything in one go, just let me know and I'll send you the full list of questions.\n\n"
+    + INTAKE_STYLE_LINE + "\n\n"
     "Since you need help with {need}, could you start by telling me {question}?"
 )
 # PENDING THOMAS APPROVAL: the same structure for the other services.
 INTAKE_OTHER_MESSAGE = (
     "Thanks, {name}. To {purpose}, I'd like to ask you a few quick questions.\n\n"
-    "I'll ask one question at a time, and there are no wrong answers. If you'd rather answer "
-    "everything in one go, just let me know and I'll send you the full list of questions.\n\n"
+    + INTAKE_STYLE_LINE + "\n\n"
     "{question}"
 )
 # The first question, said as the end of "could you start by telling me ...?"

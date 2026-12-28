@@ -379,6 +379,14 @@ class Settings(BaseSettings):
     # (what to send us, then what happens next with her reference). False =
     # the documents request and the model-written closing, as before.
     candidate_close_v2_enabled: bool = True
+    # 28 Dec 2026, Ming Hwee's wording (APPROVED), each false = the earlier
+    # behaviour exactly: no "there are no wrong answers" in any intake message;
+    # the client's own wording under the details list; the "anything else?"
+    # offer asked once per conversation, and a no-more reply to it answered
+    # once with the reference and "Thank you and have a nice day."
+    intake_no_wrong_answers_removed: bool = True
+    confirm_wording_v2: bool = True
+    anything_else_once: bool = True
 
     # The WhatsApp Business app can send greeting and away messages by itself.
     # They arrive as outbound messages the bot did not send, which the agent

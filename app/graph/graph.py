@@ -827,6 +827,12 @@ async def run_turn(thread_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         result["reply"] = guards.without_case_numbers(
             result["reply"], guards.case_numbers_held(payload, result)
         )
+    # 28 Dec 2026: "is there anything else I can help you with?" once per chat.
+    from app.graph import anything_else as _anything_else
+    if _anything_else.ANYTHING_ELSE_ONCE and result.get("reply"):
+        result["reply"] = _anything_else.without_second_offer(
+            result["reply"], payload.get("history_text") or ""
+        )
     # Step 5 Batch F item 6: a reference in backticks is not a phone link.
     from app.graph import reference as _reference
     if _reference.REFERENCE_AS_CODE and result.get("reply"):

@@ -45,6 +45,7 @@ from app.whapi.parser import IncomingMessage  # noqa: E402
 
 import contextlib  # noqa: E402
 import importlib  # noqa: E402
+import inspect  # noqa: E402
 
 import re  # noqa: E402
 from datetime import date  # noqa: E402
@@ -4395,7 +4396,7 @@ LIVE_3766_LIST = """Thanks, Kay. Here's what I have:
 14. Rest days: Weekly day off
 15. Start date: Within 1 month
 16. How you heard about us: Google
-Is everything correct? Just reply "yes", or tell me what you'd like to change."""
+""" + importlib.import_module("app.graph.confirm").QUESTION
 LIVE_3766_UPDATED = (LIVE_3766_LIST
                      .replace("Thanks, Kay. Here's what I have:",
                               "Updated. I've also changed Household to match. Here's what I have now:")
@@ -5630,6 +5631,167 @@ async def scenario_adlc_fixes() -> None:
         check("fix 4: switch off -> as before", _rg.with_pending_question(st, "x", "fee_enquiry") == "x")
 
 
+async def scenario_dec28() -> None:
+    """28 Dec 2026, Ming Hwee's three wording/behaviour fixes: no "there are no
+    wrong answers" in any intake message (INTAKE_NO_WRONG_ANSWERS_REMOVED), the
+    client's wording under the details list (CONFIRM_WORDING_V2), and the
+    "anything else?" offer asked once and answered once (ANYTHING_ELSE_ONCE)."""
+    ico = importlib.import_module("app.graph.nodes.info_collector")
+    cf = importlib.import_module("app.graph.confirm")
+    ae = importlib.import_module("app.graph.anything_else")
+    from app.graph import guards as _g
+
+    # 1. The style line, in every intake message of every service.
+    check("Dec28 1: the switches are on by default",
+          settings.intake_no_wrong_answers_removed is True and settings.confirm_wording_v2 is True
+          and settings.anything_else_once is True and ico.INTAKE_NO_WRONG_ANSWERS_REMOVED
+          and cf.CONFIRM_WORDING_V2 and ae.ANYTHING_ELSE_ONCE)
+    new_line = ("I'll ask one question at a time. If you'd rather answer everything in one go, "
+                "just let me know and I'll send you the full list of questions.")
+    check("Dec28 1: the intake style line is the approved one, no 'no wrong answers'",
+          ico.INTAKE_STYLE_LINE == new_line and "no wrong answers" not in ico.INTAKE_MESSAGE
+          and "no wrong answers" not in ico.INTAKE_OTHER_MESSAGE
+          and new_line in ico.INTAKE_MESSAGE and new_line in ico.INTAKE_OTHER_MESSAGE)
+    services = [s for s in ticket_service.SERVICE_FIELDS if ticket_service.fields_for(s)]
+    built = []
+    for svc in services:
+        q = ticket_service.fields_for(svc)[0].question
+        if svc == "new_hiring":
+            built.append(ico.INTAKE_MESSAGE.format(name="Lee", empathy="", need="childcare",
+                                                   question=ico.intake_first_question(ticket_service.fields_for(svc)[0])))
+        else:
+            purpose = ico.INTRO_V2_PURPOSE.get(svc) or ico.INTRO_V2_PURPOSE["new_hiring"]
+            built.append(ico.INTAKE_OTHER_MESSAGE.format(name="Lee", purpose=purpose, question=q))
+    check(f"Dec28 1: ...built for all {len(services)} services with fields, none says 'no wrong answers'",
+          built and not any("no wrong answers" in m for m in built) and all(new_line in m for m in built))
+    check("Dec28 1: the switch off = the 19 Nov line, word for word",
+          ico._STYLE_LINE_OLD == ("I'll ask one question at a time, and there are no wrong answers. "
+                                  "If you'd rather answer everything in one go, just let me know and "
+                                  "I'll send you the full list of questions."))
+    # The live chat of 16 Dec still builds, with the new line.
+    live = ico.INTAKE_MESSAGE.format(name="Greta", empathy="", need="childcare and housework",
+                                     question=ico.intake_first_question(ticket_service.fields_for("new_hiring")[1]))
+    check("Dec28 1: the 16 Dec live intake message carries the new line and the first question",
+          new_line in live and "no wrong answers" not in live and live.rstrip().endswith("?"))
+
+    # 2. The confirmation wording, first list and updated list; yes still confirms.
+    V2 = ('Please check if the details I gathered above are correct. If everything is accurate, '
+          'please type "Yes" for our confirmation. If there is something missing or a point you '
+          'would like to rectify, please correct me on it.')
+    check("Dec28 2: the question under the details list is Ming Hwee's wording",
+          cf.QUESTION == V2 and cf._QUESTION_V2 == V2)
+    check("Dec28 2: ...the switch off = the 16 Dec question, word for word",
+          cf._QUESTION_V1 == 'Is everything correct? Just reply "yes", or tell me what you\'d like to change.')
+    nh_all = {"requirement": "childcare", "children_detail": "2 kids, 3 and 5",
+              "household": "4, 2 adults and 2 children", "home_type": "condo",
+              "home_size": "3 bedrooms 2 bathrooms", "helper_room": "own room", "pets": "no",
+              "preferred_nationality": "Filipino", "helper_profile": "30-40, 3 years",
+              "hire_source": "experienced", "special_requirements": "no", "budget": "600",
+              "rest_day": "weekly day off", "start_timeline": "next month",
+              "referral_source": "Google"}
+    w = ConfirmWorld("new_hiring")
+    await w.turn("I want to hire a helper")
+    await w.turn("Bella Tan", ext={"full_name": "Bella Tan"})
+    r, out = await w.turn("childcare for my 2 kids, condo 3 bedrooms 2 bathrooms, all the rest below", ext=nh_all)
+    lst = out[-1] if out else ""
+    check("Dec28 2: the details list ends with the new wording",
+          lst.startswith("Thanks, Bella. Here's what I have:") and lst.rstrip().endswith(V2) and not w.tickets)
+    r, out = await w.turn("actually 3 kids", ext={"children_detail": "3 kids"})
+    upd = out[-1] if out else ""
+    check("Dec28 2: ...and so does the updated list",
+          "Here's what I have now:" in upd and upd.rstrip().endswith(V2) and not w.tickets)
+    r, out = await w.turn("yes")
+    closing = out[-1] if out else ""
+    check("Dec28 2: 'yes' still confirms: the closing, the offer, the reference, one ticket",
+          len(w.tickets) == 1 and "anything else I can help you with?" in closing
+          and "`CB-2026-0601`" in closing and r.get("info_complete"))
+
+    # 3. "nil" after the closing: the reference and the thank-you, once; then quiet.
+    r, out = await w.turn("nil")
+    check("Dec28 3: 'nil' to the closing gets the reference and 'Thank you and have a nice day.' once",
+          out == ["Your reference number is `CB-2026-0601`. Thank you and have a nice day."]
+          and r.get("end_turn") and len(w.tickets) == 1)
+    r, out = await w.turn("ok thanks")
+    check("Dec28 3: ...a bare 'ok thanks' after it is silence", out == [] and r.get("suppress_reply"))
+    r, out = await w.turn("thank you")
+    check("Dec28 3: ...and so is 'thank you'", out == [])
+    r, out = await w.turn("I also want to renew her passport", verdict={
+        "intent": "passport_renewal", "service_type": "passport_renewal", "confidence": 0.95})
+    check("Dec28 3: a real new request after the thank-you is handled, and never asks 'anything else?' again",
+          out and not r.get("suppress_reply") and r.get("service_type") == "passport_renewal"
+          and "anything else" not in " ".join(out))
+    # "ok thanks" straight after the closing (a second world), and the no-ticket form.
+    w2 = ConfirmWorld("new_hiring")
+    await w2.turn("I want to hire a helper")
+    await w2.turn("Bella Tan", ext={"full_name": "Bella Tan"})
+    await w2.turn("childcare for my 2 kids, condo 3 bedrooms 2 bathrooms, all the rest below", ext=nh_all)
+    await w2.turn("yes")
+    r, out = await w2.turn("ok thanks")
+    check("Dec28 3: 'ok thanks' to the closing gets the same single thank-you with the reference",
+          out == ["Your reference number is `CB-2026-0601`. Thank you and have a nice day."])
+    r, out = await w2.turn("nil")
+    check("Dec28 3: ...and 'nil' after the thank-you is silence", out == [])
+    hist_no_ticket = ("Client: hi\nYou: Hi, I'm Claire, Ming Hwee's AI assistant. I've passed this to our "
+                      "team. In the meantime, is there anything else I can help you with?")
+    check("Dec28 3: with no ticket in the chat, just 'Thank you and have a nice day.'",
+          ae.thanks_reply(hist_no_ticket, {}) == "Thank you and have a nice day."
+          and ae.thanks_reply(hist_no_ticket, {"renewal": {"ticket_number": "CB-2026-0700"}})
+          == "Your reference number is `CB-2026-0700`. Thank you and have a nice day.")
+    yes_no = [("nil", True), ("no", True), ("nothing", True), ("no thanks", True), ("that's all", True),
+              ("ok thanks", True), ("thank you", True), ("yes", False), ("ok", False),
+              ("no, one more thing", False), ("when will she start?", False), ("any update", False)]
+    check("Dec28 3: the no-more reading: the brief's seven, never yes, a bare ok or a request",
+          all(ae.is_no_more(m) is want for m, want in yes_no))
+    # The classifier alone: 'yes' to the offer is not thanked; a question is not.
+    async def classify(text, history, verdict):
+        state = {"conversation_id": 1, "phone": CLIENT, "contact_type": "employer",
+                 "incoming_text": text, "history_text": history, "blocked_topics": {},
+                 "service_type": "new_hiring"}
+        with patch.object(_ic, "complete_json", new=AsyncMock(return_value=verdict)):
+            return await _ic.intent_classifier(state)
+    closed = "\n".join(w.history[:w.history.index("Client: nil")])
+    v = {"intent": "other", "service_type": "new_hiring", "confidence": 0.6}
+    check("Dec28 3: 'yes' to 'anything else?' is not the thank-you",
+          not (await classify("yes", closed, v)).get("end_turn"))
+    check("Dec28 3: a question after the closing is not the thank-you",
+          not (await classify("when will the agent call?", closed, v)).get("end_turn"))
+    # The offer is never asked twice: a later reply loses the sentence.
+    holding = ("This one is with a live agent, who will connect with you shortly. In the meantime, "
+               "is there anything else I can help you with? Your reference number is `CB-2026-0601`.")
+    check("Dec28 3: a later reply carrying the offer loses that sentence only",
+          ae.without_second_offer(holding, closed)
+          == "This one is with a live agent, who will connect with you shortly. Your reference number is `CB-2026-0601`."
+          and ae.without_second_offer(holding, "Client: hi\nYou: hello") == holding)
+    check("Dec28 3: the complaint templates' 'anything else about this that is worrying you?' is not the offer",
+          not ae.offer_pending("Client: x\nYou: Thanks for your message. Is there anything else about this that is worrying you?")
+          and ae.without_second_offer("Is there anything else about this that is worrying you?", closed)
+          == "Is there anything else about this that is worrying you?")
+
+    # Switches off = today.
+    with patch.object(ae, "ANYTHING_ELSE_ONCE", False):
+        r = await classify("nil", closed, v)
+        r2 = await classify("ok thanks", closed, v)
+        check("Dec28 off: ANYTHING_ELSE_ONCE off - 'nil' goes to the model, 'ok thanks' is silent, as before",
+              not r.get("end_turn") and not r.get("suppress_reply") and r2.get("suppress_reply"))
+        check("Dec28 off: ...and a repeated offer is left in the reply",
+              ae.without_second_offer(holding, closed) == holding
+              or not ae.ANYTHING_ELSE_ONCE)
+    check("Dec28 off: INTAKE_NO_WRONG_ANSWERS_REMOVED off = the old style line; CONFIRM_WORDING_V2 off = the old question",
+          ico._STYLE_LINE_NEW == new_line and "no wrong answers" in ico._STYLE_LINE_OLD
+          and cf._QUESTION_V1.startswith("Is everything correct?")
+          and "QUESTION = _QUESTION_V2 if CONFIRM_WORDING_V2 else _QUESTION_V1" in inspect.getsource(cf)
+          and "INTAKE_STYLE_LINE = _STYLE_LINE_NEW if INTAKE_NO_WRONG_ANSWERS_REMOVED else _STYLE_LINE_OLD"
+          in inspect.getsource(ico))
+
+
+@contextlib.contextmanager
+def _dec28_off():
+    """The 28 Dec fixes switched off: every earlier scenario describes 103c716."""
+    _ae = importlib.import_module("app.graph.anything_else")
+    with patch.object(_ae, "ANYTHING_ELSE_ONCE", False):
+        yield
+
+
 @contextlib.contextmanager
 def _adlc_off():
     """The four eval fixes switched off: every earlier scenario describes ddc9b05."""
@@ -5703,18 +5865,21 @@ async def main() -> int:
                      scenario_send_back_format, scenario_live_3766,
                      _as_of_c1750d3(scenario_complaint_dec18), _before_name_first(scenario_complaint_followups),
                      _before_name_first(scenario_p1_pending), scenario_name_first, scenario_dec21b,
-                     scenario_dec21c, scenario_adlc_fixes):
+                     scenario_dec21c, scenario_adlc_fixes, scenario_dec28):
         try:
-            if scenario is scenario_adlc_fixes:
+            if scenario is scenario_dec28:
                 await scenario()
+            elif scenario is scenario_adlc_fixes:
+                with _dec28_off():
+                    await scenario()
             elif scenario is scenario_dec21c:
-                with _adlc_off():
+                with _dec28_off(), _adlc_off():
                     await scenario()
             elif scenario is scenario_dec21b:
-                with _adlc_off(), _dec21c_off():
+                with _dec28_off(), _adlc_off(), _dec21c_off():
                     await scenario()
             else:
-                with _adlc_off(), _dec21c_off(), _dec21b_off():
+                with _dec28_off(), _adlc_off(), _dec21c_off(), _dec21b_off():
                     await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name
             results.append((f"{scenario.__name__} CRASHED: {type(exc).__name__}: {exc}", False))
