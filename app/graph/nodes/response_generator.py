@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from app.config import settings
+from app.graph import client_facts
 from app.graph import guards
 from app.graph import kb_gap as _kb_gap
 from app.graph.guards import (
@@ -55,6 +56,7 @@ from app.graph.prompts.templates import (
     FEE_ANSWER_NOTE,
     FEE_NEEDS_NATIONALITY_NOTE,
     FEE_NOT_HELD_FOR_NATIONALITY_NOTE,
+    PRICE_OPTIONS_NOTE,
     HANDOVER_TOKEN,
     HIRING_DOCUMENTS_NOTE,
     PROCESS_INSTRUCTION,
@@ -77,6 +79,17 @@ from app.graph.state import (
 # not asked again, so the intake stalled on the client. Answer, then re-ask: the field's
 # own written question is appended when the reply asks nothing. False = as before.
 REASK_AFTER_FEE_ANSWER = True
+
+
+# PENDING THOMAS APPROVAL (29 Dec 2026, PRICE_DIRECT). The replacement line says what
+# system.REPLACEMENT_COST_BLOCK has the model say.
+_NO_PRICE_LINES = {
+    "replacement": (
+        "If Ming Hwee placed your current helper less than 6 months ago, the replacement falls "
+        "under her package (2 replacements within 6 months), with a replacement and documentation "
+        "fee. Otherwise, our agent will confirm the cost with you."),
+    "direct_hiring": "Our agent will confirm the exact direct hire fee based on your requirements.",
+}
 
 
 def with_pending_question(state: ConversationState, reply: str, intent: str | None) -> str:
@@ -377,7 +390,9 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
 
     # An unrecognised number whose type we still cannot read: find out who they
     # are before running any workflow, since the workflow depends on it.
-    if needs_contact_discovery(state, intent):
+    price_direct = client_facts.PRICE_DIRECT and (
+        intent in ENQUIRY_INTENTS or asks_about_price(state.get("incoming_text") or ""))
+    if needs_contact_discovery(state, intent) and not price_direct:
         instruction_template = CONTACT_DISCOVERY_INSTRUCTION
         logger.info(
             "Conversation %s: contact type still unclear — asking rather than guessing",
@@ -472,7 +487,7 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
     if _fee_turn and ticket_service.fee_varies_by_nationality(_service):
         _nat = nationality_in_play(state.get("collected_info"), state.get("incoming_text"))
         if not _nat:
-            instruction += FEE_NEEDS_NATIONALITY_NOTE
+            instruction += PRICE_OPTIONS_NOTE if price_direct else FEE_NEEDS_NATIONALITY_NOTE
             logger.info(
                 "Conversation %s: fee question on %s with no nationality settled "
                 "\u2014 the records hold one fee per nationality, so the reply may "
@@ -489,6 +504,15 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
                 _service,
                 _nat,
             )
+
+    # 29 Dec 2026 (PRICE_DIRECT): a price with no service named, or a salary -
+    # every option the records state, in one reply, nothing asked first.
+    options_reply = price_direct and not nationality_in_play(
+        state.get("collected_info"), state.get("incoming_text")) and (
+        _service in ENQUIRY_INTENTS or not _service
+        or ticket_service.fee_varies_by_nationality(_service))
+    if options_reply and state.get("rag_matches") and PRICE_OPTIONS_NOTE not in instruction:
+        instruction += PRICE_OPTIONS_NOTE
 
     # Step 5 Batch E item 2: "why this much?" is told what the fee covers.
     if guards.WHY_THE_PRICE_EVERY_PATH and guards.asks_why_the_price(
@@ -525,7 +549,8 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
             user_prompt,
             temperature=0.45,
             # Ten rights, several with two sentences, need more than eight steps.
-            max_tokens=700 if rights_question else 420 if process_question else 120,
+            max_tokens=700 if rights_question else 420 if process_question
+            else 260 if options_reply else 120,
         )
     except Exception:  # noqa: BLE001 - never leave the client without an answer
         logger.exception("Response generation failed on conversation %s", state.get("conversation_id"))
@@ -558,8 +583,15 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
             reply[:200],
         )
         reply = ""
-    elif state.get("service_type") in kb_rules.cost_withheld_services() and quotes_hiring_package_cost(
-        reply
+    elif (
+        state.get("service_type") in kb_rules.cost_withheld_services()
+        # A price question with no service named is answered from the rows of
+        # the services whose price we state (PRICE_DIRECT); every figure is
+        # still grounded below. Direct hire and a replacement stay withheld.
+        and not (options_reply and state.get("service_type") in ENQUIRY_INTENTS and any(
+            m.get("service_type") in kb_rules.fee_stated_services()
+            for m in state.get("rag_matches") or []))
+        and quotes_hiring_package_cost(reply)
     ):
         # Grounded, and still not to be sent. The knowledge base holds the
         # S$14,000-17,500 first-year figure and Form A's $1,568 service fee, so
@@ -595,6 +627,8 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
             if rights_question
             else 10
             if process_question
+            else 6
+            if options_reply
             else 3
             if first_message
             else 2,
@@ -673,7 +707,10 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
     # A markdown-formatted answer is the model writing from its own knowledge
     # rather than from the records — it produced a plumber directory complete
     # with headings during testing.
-    if looks_like_document(reply, allow_steps=process_question):
+    if options_reply:
+        # One option per line is how a price list reads on WhatsApp.
+        reply = re.sub(r"(?m)^\s*[-*\u2022]\s+", "", reply).replace("**", "")
+    if looks_like_document(reply, allow_steps=process_question or options_reply):
         logger.warning(
             "Conversation %s: reply was formatted like a document — replaced with a handover",
             state.get("conversation_id"),
@@ -704,6 +741,17 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
         bool(state.get("needs_handover")) or token_present or weak_retrieval or ticket_only
     )
 
+    # 29 Dec 2026: what we say about a price we do not state on its own. An
+    # answer we hold, so neither a gap offer nor a holding line; the pending
+    # intake question follows.
+    own_line = _NO_PRICE_LINES.get(state.get("service_type") or "") if price_direct else None
+    if (own_line and not state.get("needs_handover")
+            and not (cost_deferred and state.get("service_type") == "direct_hiring")
+            and (weak_retrieval or token_present or _kb_gap.PROMISES_TO_COME_BACK.search(reply or "")
+                 # half the rule ("if she was not placed by us...") is not the rule
+                 or (state.get("service_type") == "replacement" and "6 months" not in (reply or "")))):
+        return {"reply": with_pending_question(state, own_line, "fee_enquiry"), "needs_handover": False}
+
     # 28 Dec 2026 (KB_GAP_OFFER_HANDOVER): a question the records do not answer
     # gets the offer to connect them with our team, not a holding line and a
     # bot_confused ticket. A yes raises the one ticket (intent_classifier).
@@ -713,6 +761,10 @@ async def response_generator(state: ConversationState) -> dict[str, Any]:
             and not state.get("case_summary") and not finished and intent not in CHITCHAT_INTENTS
             and intent in KB_QUESTION_INTENTS | {"other"}
             and asks_something(state.get("incoming_text", ""))
+            # 29 Dec 2026: a request or a how-to about one of our services is
+            # never "I don't have the full details" (KB_GAP_NOT_FOR_SERVICES).
+            and not (client_facts.KB_GAP_NOT_FOR_SERVICES
+                     and client_facts.service_request(state.get("incoming_text") or ""))
             and (weak_retrieval or token_present or _kb_gap.PROMISES_TO_COME_BACK.search(reply or ""))):
         logger.info("Conversation %s: the records do not answer this - offering our team",
                     state.get("conversation_id"))

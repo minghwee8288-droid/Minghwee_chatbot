@@ -100,6 +100,8 @@ app/
                      (CORRECTION_GUARD_ENABLED)
     confirm.py       the details summary before the closing: labels, the list, what
                      a reply means (CONFIRM_BEFORE_CLOSE_ENABLED)
+    client_facts.py  what the client already told us: name, fresh enquiry, how-to about a
+                     service, children count, given answers (29 Dec 2026)
     candidate_close.py  a helper's registration closes on two fixed messages
                      (CANDIDATE_CLOSE_V2_ENABLED)
     llm.py           OpenRouter via langchain_openai; complete() / complete_json()
@@ -865,6 +867,14 @@ because the lead is opened early and the ticket is created much later.
 | A transfer client is asked whether they have a helper in mind before her name | `ticket.SERVICE_FIELDS["transfer_employer"]["helper_in_mind"]` + `_HAS_HELPER_IN_MIND` + `info_collector` (the fill after extraction, `with_biodata_line`) (`TRANSFER_HELPER_IN_MIND`) | Client test, 28 Dec 2026: a nationality was picked and the bot asked for a helper's full name with no helper yet. In the release branch "Do you already have a helper in mind for the transfer?" comes first; her name only after a yes; a helper named earlier reads as "yes - named" and the question is skipped. A no files "Wants recommendations - no helper yet", opens the take-on questions (direction set to taking on), and the closing carries "Our team will share suitable helper biodatas with you." An employer taking a helper on is asked neither. Also under this switch: `closure._we_just_asked` reads the whole last message (the opening puts its question on the last line, so a bare "yes" was silenced and re-asked). |
 | A question the records do not answer gets the offer of our team, never "I'll come back to you" | `app/graph/kb_gap.py` from `response_generator` (weak retrieval, the handover token, or a promise to check) and `info_collector._info_collector` (a side question the collector could only promise on), `intent_classifier._kb_gap_answer`, `action_clarifier` kind `kb_gap_connect` (`KB_GAP_OFFER_HANDOVER`) | "I don't have the full details on this yet. Would you like me to connect you with our team now?" Yes: ONE speak-to-staff ticket with the question (or a follow-up on the staff ticket already open), "Sure, I've passed your question to our team..." and the pending intake question. No: "No problem." and the pending question. Either way `state.kb_gaps` keeps the question (masked). No bot_confused ticket on that turn, so no duplicate. The cost deferral (a withheld price) is not a gap. Nothing about MOM or policy is written by the model on that path. |
 | A service named mid-intake is asked about, not jumped to | `app/graph/topic_switch.py` from the end of `intent_classifier._after_the_model` and `_topic_switch_answer` (`TOPIC_SWITCH_NATURAL`) | "Would you like to continue with <current> first, or switch to <new>?" once, only for a service word plus a wanting word while a collector question is pending and the collection is live and unparked; never on a send-back (its own hold), a complaint, a missing helper, or a question being answered (`answer_only`). "switch" moves the service (the collector keeps the portable and shared answers); "continue" re-asks the pending field's own question. A name, or an answer that merely mentions "home" or "leave", names no service with a wanting word and is left to the rules as before. |
+| A name we hold is never asked for, in any flow | `app/graph/client_facts.py` (`held_name`, `without_name_question`) from `info_collector._known_fields`, `graph.run_turn`, `complaint_triage.known_name` (`NAME_NEVER_REASK`) | 29 Dec 2026, the client's instruction; it narrows NAME_GUARD's "only from this conversation". Order: collected, given in this chat, employer record, lead. Never the WhatsApp label, never a name they took back (`name_removed`), never on a helper's own flow (the number may be her employer's). "Yes, i am mina here" counts; "safe" to a complaint's name question does not. |
+| A request or how-to about a service starts it, never the KB-gap offer | `client_facts.service_request` / `asks_how_to` in `intent_classifier._after_the_model`, `enquiry_overview_due`, `response_generator` (`KB_GAP_NOT_FOR_SERVICES`) | Live: "I'm looking into hiring a new helper. How do I go about it? Able to guide me?" got "I don't have the full details on this yet". The process and timeline rows are fetched first (`rag_retriever._with_how_to_rows`), once per service per conversation (`flagged_once` "overview:<service>"). A specific question that only mentions a service is still a question. |
+| A new enquiry keeps only the client's name | `client_facts.fresh_enquiry_reset` in `run_turn`, `closed` in `info_collector._collect`, the lead row in `_known_fields` (`FRESH_ENQUIRY_RESET`, `FRESH_ENQUIRY_IDLE_HOURS`) | Fresh when the last enquiry became a ticket, after 12 h with no message, or when the client greets us and asks for a DIFFERENT service (the live case was 2-3 h old and unconfirmed, so the first two alone miss it). Live, "Return helper to agency due to lost money incident" was the `requirement` of the client's LEAD, from a phone enquiry: a lead now prefills nothing but the name. `collected_since` stops the extractor reading the old chat back. Never while a P1/P2 case is open, and complaint keys are never touched. |
+| An answer naming a service picks that service | `topic_switch._picked_by_name` (`TOPIC_SWITCH_ANSWER`) | Live: "Direct hiring" matched the "hiring" of "hiring a new helper" and CONTINUED the wrong flow (a reply was sent; the greeting beside it is WhatsApp Business's auto-reply). The request that raised the question is carried into the switched turn. |
+| A replacement never asks the current helper's name | `ticket.missing_fields` (`REPLACEMENT_NO_HELPER_NAME`) | Client instruction. Still extracted when volunteered. The send-back flow still asks it. |
+| An answer already in this enquiry's chat is used, not asked for | `client_facts.given_answers` / `this_enquiry` / `chose_replacement`, `EXTRACTION_ALREADY_GIVEN_NOTE` (`ANSWER_ALREADY_GIVEN`) | Live: "replace my current helper ... looking for a new helper", then "Would you like a replacement helper, or just to send her home?". The message-only checks in `_extract` read the whole enquiry; home, rooms, household, pets and nationality are also read deterministically. |
+| A price question is answered before anything is asked | `graph.price_answered_directly`, `rag_retriever._with_price_options`, `templates.PRICE_OPTIONS_NOTE` (`PRICE_DIRECT`) | "don't ask about the helper's age, just give the price". Every nationality's fee in one reply; no service named = new hire and transfer. fee_enquiry's own two questions are never asked. Direct hire and replacement still state no figure (`_NO_PRICE_LINES`). |
+| Children: the count first, then the ages | `client_facts.parse_children` in `info_collector._children_from_words` (`COUNT_PARSE`) | "1, 1 years old" is one child aged 1. Read two ways ("3 and 5") it is said back, never guessed. "your 2 children" in a reply is corrected to the filed count. |
 
 `closure.py` is the other half: `needs_no_reply()` decides when to say nothing. It never
 silences the first message of a conversation, and never silences a bare yes/no when our
@@ -1319,6 +1329,12 @@ Easy to get wrong:
   default true, `false` = 55d6cd6 exactly (verified: all three off = golive, flows and smoke
   green on the earlier scenarios): `TRANSFER_HELPER_IN_MIND`, `KB_GAP_OFFER_HANDOVER`,
   `TOPIC_SWITCH_NATURAL`.
+  The client's live testing on e836de6 (built 2026-12-29), settings read from env at import,
+  default true, `false` = e836de6 exactly: `NAME_NEVER_REASK`, `KB_GAP_NOT_FOR_SERVICES`,
+  `FRESH_ENQUIRY_RESET`, `TOPIC_SWITCH_ANSWER`, `REPLACEMENT_NO_HELPER_NAME`,
+  `ANSWER_ALREADY_GIVEN`, `PRICE_DIRECT`, `COUNT_PARSE`; and `FRESH_ENQUIRY_IDLE_HOURS` (12).
+  Verified by replaying e836de6's own golive and smoke suites over both trees with every
+  switch off and comparing each node result and prompt.
   The eval fixes of 21 Dec (ddc9b05's four failures), default True, False = ddc9b05:
   `complaint_triage.P2_REFERENCE_ONCE`, `complaint_triage.HELPER_COMPLAINT_NET`,
   `complaint_triage.NO_REGRADE_ON_ACCOUNT`, `response_generator.REASK_AFTER_FEE_ANSWER`.
@@ -2429,6 +2445,16 @@ Ordered by what will hurt first.
     reach out, "not able to answer that here"); anything else asked is not answered in
     substance.
 
+65. **Client live testing of 29 Dec (2026-12-29): open items.** (a) PENDING THOMAS APPROVAL:
+    the new lines in prompt.md's last section. (b) The home leave price: production's two KB
+    rows still say $400 until the SQL in that day's report is applied; the embeddings are not
+    recomputed (one number changes). (c) A chat cleared on the client's phone is invisible to
+    us; "Hi" plus a request for the SAME service continues the enquiry in hand. (d) A lead's
+    name can be a test name ("Lucas", Dec 2026) and is used again now; "I'm not X" takes it back.
+    (e) A new enquiry while another service's ticket is open can still be read as that ticket by
+    the classifier (live, conversation 36, 09:45: a direct hire answered under a transfer's
+    reference); not changed.
+
 **Waiting on Ming Hwee, not on code.** None of these is a defect; each is a decision or
 a figure only the agency can give, and the bot quotes or does the right thing the day it
 arrives. Gathered here so they are asked in one conversation instead of rediscovered one
@@ -2916,6 +2942,19 @@ fix, replay, assert, fault-inject). **Item 15 goes first.**
 
 Append here, newest first. One entry per behavioural change.
 
+- **2026-12-29** - **Nine fixes from the client's live testing on e836de6**, eight behind their own
+  switch (section 7), rules in section 5, open items 9.65, wording in prompt.md. Read from production
+  first (read-only): the phantom "Return helper to agency due to lost money incident" was the
+  client's lead row from a phone enquiry, and "Direct hiring" was answered with the wrong flow, not
+  silence. New `app/graph/client_facts.py`. Home leave for a Filipino helper is $420 (loader,
+  fixture, tests; production by hand). Also fixed on the way: "safe" to a complaint's name question
+  was nearly read as a name, and an employer taking a transfer helper ON was asked her name when
+  the extractor filled `helper_in_mind` on the opening turn. The style prompt's
+  own example still said "6 to 8 weeks for an overseas hire" (4 to 6 since 19 Sep) and reached a reply. Verified: `selfcheck_golive` 847
+  (46 new, `scenario_dec29`), flows, smoke and adlc ALL PASS; with every switch off, e836de6's own
+  golive (2,192 node and turn results) and smoke (885, prompts included) replay identically; with
+  them on, its 801 golive checks give 800, the miss being the Dec rule FIX 1 reverses. Eval set 50 ->
+  69 cases (`dec29` tag), real model: 69 of 69 twice, `results/2026-12-29.md`. Not deployed.
 - **2026-12-28** - **Three issues from the client's transfer-hire testing, each behind its own
   setting** (`TRANSFER_HELPER_IN_MIND`, `KB_GAP_OFFER_HANDOVER`, `TOPIC_SWITCH_NATURAL`; default
   true, false = 55d6cd6). (1) A transfer client who picked a nationality was asked for a

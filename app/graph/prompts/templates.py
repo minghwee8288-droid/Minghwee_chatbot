@@ -232,6 +232,16 @@ never rephrase or translate; leave a field out of "_said" if the client gave no 
 words for it."""
 
 
+# 29 Dec 2026 (ANSWER_ALREADY_GIVEN): the whole of this enquiry is read, not only
+# the last message, so a question already answered is never put.
+EXTRACTION_ALREADY_GIVEN_NOTE = """
+
+Read the client's lines in "Recent conversation" as well as the latest message: an \
+answer the client gave earlier, before the question was asked, counts and must be \
+returned if it is not already captured. Only the client's own statements - never our \
+questions, our lists or our suggestions."""
+
+
 EXTRACTION_USER ="""Fields to look for:
 {fields}
 
@@ -1447,6 +1457,30 @@ mind. Do not do both.
 # THIS one - a Myanmar passport renewal or home leave. The nationality is not
 # the obstacle here; the missing figure is, so asking which nationality would
 # be asking a question we already know the answer to.
+# 29 Dec 2026 (PRICE_DIRECT), the client: "don't ask ..., just give the price".
+PRICE_OPTIONS_NOTE = """
+
+THEY ASKED THE PRICE: GIVE IT NOW. The price differs by the helper's nationality (and,
+where the records show both, by new hire or transfer helper). Give EVERY option the
+records above state, each with its own label, in this one message - for example
+"Filipino: ..., Indonesian: ..., Myanmar: ...". Do not ask which one they want, do not
+ask about the helper, their household or anything else, and do not say it depends
+without giving the figures. Never average them, never give one as though it were
+everyone's, and never a figure the records do not state. Where the records state no
+figure for a nationality, say our agent will confirm that one.
+"""
+
+# 29 Dec 2026 (KB_GAP_NOT_FOR_SERVICES): "how do I go about it, able to guide me?"
+HOW_TO_NOTE = """
+
+THEY ASKED HOW TO GO ABOUT IT, so the steps and the time ARE the answer:
+- State the overall time span the records give, as a plain figure in weeks. Never say
+  the timeline "depends" and never leave it for our agent to confirm.
+- Then the steps, as a numbered list, one per line, from the records.
+- Our fee in one line, for each nationality the records name.
+Do not hold any of this back until you know their name or a nationality.
+"""
+
 FEE_NOT_HELD_FOR_NATIONALITY_NOTE = """
 
 We do NOT have a fee on record for a helper of this nationality. The records

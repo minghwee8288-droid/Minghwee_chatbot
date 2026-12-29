@@ -1310,7 +1310,7 @@
  },
  {
   "question": "Can my helper's home leave be arranged urgently?",
-  "answer": "For a Filipino helper, yes - there is an additional $40 on top of the $400 for an urgent request, and the embassy will want proof of the urgency or a letter of explanation setting out why it cannot wait, so have that ready. Without an urgent request, allow the usual 4 weeks because the appointment still has to be booked.",
+  "answer": "For a Filipino helper, yes - there is an additional $40 on top of the $420 for an urgent request, and the embassy will want proof of the urgency or a letter of explanation setting out why it cannot wait, so have that ready. Without an urgent request, allow the usual 4 weeks because the appointment still has to be booked.",
   "content": "",
   "chunk_type": "qa_pair",
   "service_type": "home_leave",
@@ -1354,7 +1354,7 @@
  },
  {
   "question": "How much does home leave cost?",
-  "answer": "It is $400 for a Filipino helper and $250 for an Indonesian helper. That covers the embassy endorsement and the paperwork we handle for you. Flights are separate, and who pays for them follows what your employment contract says. If a Filipino helper's application has to be rushed there is an additional $40, and the embassy will want proof of the urgency or a letter explaining it. If your helper is of another nationality, tell us and our agent will confirm the cost for her embassy.",
+  "answer": "It is $420 for a Filipino helper and $250 for an Indonesian helper. That covers the embassy endorsement and the paperwork we handle for you. Flights are separate, and who pays for them follows what your employment contract says. If a Filipino helper's application has to be rushed there is an additional $40, and the embassy will want proof of the urgency or a letter explaining it. If your helper is of another nationality, tell us and our agent will confirm the cost for her embassy.",
   "content": "",
   "chunk_type": "qa_pair",
   "service_type": "home_leave",

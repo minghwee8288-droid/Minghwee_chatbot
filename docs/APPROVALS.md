@@ -5,7 +5,7 @@ mark in prompt.md. Do not edit by hand: change prompt.md and regenerate. The las
 columns are for a human to fill in when Thomas approves a line; a regenerate keeps them
 only while the entry's status in prompt.md is still the same.
 
-Pending: **21**  Approved: **1**
+Pending: **21**  Approved: **3**
 
 | # | prompt.md | Section | Switch | Status | Wording (first quotes) | Approved by | Date |
 |---|---|---|---|---|---|---|---|
@@ -39,3 +39,5 @@ helper or employer” |  | |
 or feeling very unwell?” / “If you are very unwell, please call 995 or go to your
 nearest hospital A&E.” / “Thank you. May I know your name? It's fine
 to skip this if you prefer.” |  | |
+| 23 | line 4313 | Client live testing, 29 December (PENDING THOMAS APPROVAL) | - | approved | Eight fixes, each behind a setting (default on; `false` = the earlier behaviour exactly). The home leave price is a clie… | (see prompt.md) | |
+| 24 | line 4388 | Client live testing, 29 December (PENDING THOMAS APPROVAL) | - | approved | **Home leave for a Filipino helper is $420** (was $400). APPROVED, client instruction of 29 December.… | (see prompt.md) | |

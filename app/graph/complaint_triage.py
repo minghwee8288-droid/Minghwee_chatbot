@@ -1329,6 +1329,13 @@ def known_name(state: ConversationState) -> str | None:
     record = state.get("candidate_record") or {}
     if record.get("full_name"):
         return _clean_name(str(record["full_name"])) or str(record["full_name"]).strip()
+    # 29 Dec 2026: given earlier in this same chat - never asked for again.
+    from app.graph.client_facts import NAME_NEVER_REASK, name_given_in_chat
+
+    if NAME_NEVER_REASK:
+        earlier = name_given_in_chat(state.get("history_text") or "")
+        if earlier:
+            return _clean_name(earlier) or earlier
     if effective_contact_type(state) == "candidate":
         given = str((state.get("collected_info") or {}).get("full_name") or "").strip()
         return _clean_name(given) if given else None

@@ -449,6 +449,9 @@ class ConversationState(TypedDict, total=False):
     # "Continue with X first, or switch to Y?" ({"current", "new"}), until the
     # client answers. Absent from _TURN_RESET.
     topic_switch_offer: dict[str, Any] | None
+    # 29 Dec 2026 (FRESH_ENQUIRY_RESET): this turn starts a new enquiry, so the
+    # extractor is given none of the earlier chat. Per turn, in _TURN_RESET.
+    fresh_enquiry: bool
     # 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): the summary shown before the closing,
     # {"service", "status": pending|confirmed, "changes"}. Absent from
     # _TURN_RESET; cleared on a switch. Never written with the switch off.

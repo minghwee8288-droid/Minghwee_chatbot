@@ -19,6 +19,7 @@ Exit 1 on any failure.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1497,7 +1498,7 @@ async def scenario_home_leave_2nov() -> None:
     check("home leave urgent clean-up drops only the urgent sentence, the handover line stays",
           "I have passed everything to our team" in out5 and "flag your request" not in out5)
 
-    # 6. The same test: nationality answered in the completing message, $400 deferred.
+    # 6. The same test: nationality answered in the completing message, $420 deferred.
     st = {"service_type": "home_leave", "collected_info": {"requested_by": "helper"},
           "incoming_text": "1. i am from philipines"}
     check("home leave fee: nationality answered this turn counts (PH fee held), none -> not held",
@@ -3969,6 +3970,7 @@ class ConfirmWorld:
         self.tickets: list[dict] = []
         self.sent: list[list[str]] = []
         self.writes: list[str] = []
+        self.extra: dict = {}
 
     async def _create(self, **kw):
         self.tickets.append(kw)
@@ -4005,7 +4007,8 @@ class ConfirmWorld:
             return await self._create(**kw)
         payload = {"conversation_id": 88, "phone": CLIENT, "customer_name": "",
                    "contact_type": self.contact, "blocked_topics": {}, "incoming_text": text,
-                   "history_text": "\n".join(self.history), "media_items": [], "prior_hires": 0}
+                   "history_text": "\n".join(self.history), "media_items": [], "prior_hires": 0,
+                   **self.extra}
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(_graph, "_graph", self.model))
             stack.enter_context(patch.object(_graph, "PREFETCH_SEARCH_EMBEDDING", False))
@@ -5971,6 +5974,342 @@ async def scenario_dec28b() -> None:
           and ts.choice("hmm", "hiring a new helper", "a work permit renewal") is None)
 
 
+async def scenario_dec29() -> None:
+    """29 Dec 2026, the client's live testing on e836de6: each chat replayed
+    through the real graph (names made up), plus each switch off."""
+    cfx = importlib.import_module("app.graph.client_facts")
+    ico = importlib.import_module("app.graph.nodes.info_collector")
+    rr = importlib.import_module("app.graph.nodes.rag_retriever")
+    kg = importlib.import_module("app.graph.kb_gap")
+    ts = importlib.import_module("app.graph.topic_switch")
+    cf = importlib.import_module("app.graph.confirm")
+    T = ticket_service
+    NAME_Q = "May I know your name?"
+    nh = {"intent": "new_hiring", "service_type": "new_hiring", "confidence": 0.94}
+    tr = {"intent": "transfer", "service_type": "transfer", "confidence": 0.94}
+    rp = {"intent": "replacement", "service_type": "replacement", "confidence": 0.94}
+    check("Dec29: the eight switches are on by default, idle 12 hours",
+          all((settings.name_never_reask, settings.kb_gap_not_for_services, settings.fresh_enquiry_reset,
+               settings.topic_switch_answer, settings.replacement_no_helper_name, settings.answer_already_given,
+               settings.price_direct, settings.count_parse)) and settings.fresh_enquiry_idle_hours == 12)
+
+    async def classify(text, history, verdict=None, **extra):
+        state = {"conversation_id": 1, "phone": CLIENT, "contact_type": "employer",
+                 "incoming_text": text, "history_text": history, "blocked_topics": {}, **extra}
+        v = verdict or {"intent": "other", "service_type": None, "confidence": 0.5}
+        with patch.object(_ic, "complete_json", new=AsyncMock(return_value=v)):
+            return await _ic.intent_classifier(state)
+
+    # 1. The name.
+    w = ConfirmWorld("new_hiring")
+    w.extra = {"record_name": "Mina Koh"}
+    r, out = await w.turn("I want to hire a helper", verdict=nh)
+    r, out = await w.turn("childcare", ext={"requirement": "childcare"}, verdict=nh)
+    check("Dec29 1: a name on record is used and never asked for",
+          "your name" not in " ".join(m for o in w.sent for m in o).lower()
+          and (r.get("collected_info") or {}).get("full_name") == "Mina Koh")
+    w = ConfirmWorld("replacement")
+    await w.turn("Hi I am looking to replacement my current helper.", verdict=rp)
+    await w.turn("Yes, i am mina here", verdict=rp)
+    w.extra = {"last_human_at": "2999-01-01T00:00:00+00:00"}   # a staff message: the intake is dropped
+    r, out = await w.turn("Hi, I want to renew the work permit of my helper",
+                          verdict={"intent": "renewal", "service_type": "renewal", "confidence": 0.9})
+    check("Dec29 1: 'Yes, i am mina here' is the name, kept after a staff message resets the intake",
+          (r.get("collected_info") or {}).get("full_name") == "Mina"
+          and sum(NAME_Q in m for o in w.sent for m in o) == 1)
+    check("Dec29 1: one reply never greets by name and asks it; a reply that asks more keeps the rest",
+          cfx.without_name_question("Hi Mina, welcome back. May I know your name?", "Mina") == "Hi Mina, welcome back."
+          and cfx.without_name_question("Sure. May I know your name? When does it expire?", "Mina")
+          == "Sure. When does it expire?"
+          and cfx.without_name_question("May I know your helper's name?", "Mina") == "May I know your helper's name?")
+    asked_n = "You: Hello. May I know your name?\nClient: "
+    check("Dec29 1: what is not a name is not taken as one",
+          [cfx.name_given_in_chat(asked_n + x) for x in ("safe", "why?", "childcare", "Filipino", "Mina. Can I choose?")]
+          == [None, None, None, None, "Mina"])
+    check("Dec29 1: a name they said is wrong is not used, and nor is a WhatsApp profile label",
+          cfx.held_name({"record_name": "Mina Koh", "name_removed": "Mina Koh"}) is None
+          and cfx.held_name({"customer_name": "Mina"}) is None)
+    w = ConfirmWorld("candidate_new_hiring", contact="candidate", intent="candidate_registration")
+    w.extra = {"record_name": "Mina Koh"}
+    r, out = await w.turn("I am a helper, I need a job", verdict={
+        "intent": "candidate_registration", "service_type": "candidate_registration", "confidence": 0.95})
+    check("Dec29 1: a helper registering on her employer's phone is still asked HER name",
+          "your name" in " ".join(out).lower() and not (r.get("collected_info") or {}).get("full_name"))
+    with patch.object(cfx, "NAME_NEVER_REASK", False):
+        w = ConfirmWorld("new_hiring")
+        w.extra = {"record_name": "Mina Koh"}
+        r, out = await w.turn("I want to hire a helper", verdict=nh)
+    check("Dec29 1 off: the name is asked, as before", NAME_Q in " ".join(out))
+
+    # 2. A how-to is never a KB gap.
+    HOWTO = "Hi \U0001F44B\n\nI\u2019m looking into hiring a new helper for my home.\nHow do i goes about it. \n\nAble to guide me ?"
+    pq = {"intent": "process_question", "service_type": "new_hiring", "confidence": 0.9}
+    w = ConfirmWorld("new_hiring")
+    r, out = await w.turn(HOWTO, verdict=pq)
+    check("Dec29 2: the client's message starts the hiring flow, with the process instruction, no gap offer",
+          kg.OFFER not in " ".join(out) and r.get("collected_service") == "new_hiring" and not w.tickets
+          and any("ASKED TO KNOW ABOUT THIS SERVICE" in p for p in w.writes))
+    w = ConfirmWorld("new_hiring")
+    await w.turn("Would like to hire a new helper", verdict=nh)
+    await w.turn("Mina Koh", ext={"full_name": "Mina Koh"}, verdict=nh)
+    r, out = await w.turn(HOWTO, verdict=pq)
+    check("Dec29 2: ...and mid-intake it gets the process, then the pending question",
+          any("ASKED TO KNOW ABOUT THIS SERVICE" in p for p in w.writes[-1:]) and "?" in out[-1]
+          and "overview:new_hiring" in (r.get("flagged_once") or []))
+    asks = {"how do I go about renewing my helper's work permit?": "renewal",
+            "looking for a transfer helper, how does it work?": "transfer",
+            "can you guide me on replacing my helper": "replacement",
+            "I need to renew my helper's passport": "passport_renewal",
+            "how to apply home leave for my helper": "home_leave",
+            "how does direct hire work?": "direct_hiring",
+            "I want to bring in own helper from philippines": "direct_hiring",
+            "I need insurance for my helper": "insurance"}
+    check("Dec29 2: a request or how-to names its service", {k: cfx.service_request(k) for k in asks} == asks)
+    check("Dec29 2: a specific question the records may not answer is still a question",
+          all(cfx.service_request(x) is None for x in (
+              "What happens if my helper changes her mind after the transfer application is submitted?",
+              "Can my helper's niece stay with us for a month?", "is she allowed to work part time?")))
+    check("Dec29 2: ...with the steps, the time and no stale 6 to 8 weeks for a hire in our own prompt",
+          "THEY ASKED HOW TO GO ABOUT IT" in w.writes[-1] and "weeks for an overseas hire" in w.writes[-1]
+          and "6 to 8 weeks for an overseas hire" not in w.writes[-1])
+    with patch.object(cfx, "KB_GAP_NOT_FOR_SERVICES", False):
+        w = ConfirmWorld("new_hiring")
+        r, out = await w.turn("I'm looking into hiring a new helper. How do i goes about it", verdict=pq)
+    check("Dec29 2 off: answered on its own, no intake, as before", not r.get("collected_service"))
+
+    # 3. A fresh enquiry.
+    lead = {"matched_lead": {"id": "l", "lead_number": "L-9001", "full_name": "Mina Koh",
+                             "requirement": "return helper to agency due to lost money incident",
+                             "preferred_nationality": "Filipino"}, "matched_lead_id": "l", "lead_kind": "employer"}
+    w = ConfirmWorld("new_hiring")
+    w.extra = dict(lead)
+    r, out = await w.turn("looking for helper", verdict=nh)
+    check("Dec29 3: an earlier enquiry's lead row fills nothing but the name",
+          "requirement" not in (r.get("collected_info") or {}) and "preferred_nationality" not in r["collected_info"]
+          and r["collected_info"].get("full_name") == "Mina Koh")
+    with patch.object(cfx, "FRESH_ENQUIRY_RESET", False):
+        w0 = ConfirmWorld("new_hiring")
+        w0.extra = dict(lead)
+        r0, _ = await w0.turn("looking for helper", verdict=nh)
+    check("Dec29 3 off: the lead row is read back in, as before", "lost money" in str(r0.get("collected_info")))
+    old = {"requirement": "childcare", "children_detail": "2 kids, 3 and 5", "home_type": "condo", "household": "4 people"}
+    r, out = await w.turn("childcare, 2 kids 3 and 5, condo, 4 people", ext=old, verdict=nh)
+    r, out = await w.turn("Hi\nI'm looking to hire a transfer helper who is currently in Singapore.", verdict=tr)
+    ci = r.get("collected_info") or {}
+    check("Dec29 3: 'Hi' and a different service is a new enquiry: no switch prompt, only the name kept",
+          "or switch to" not in " ".join(out) and r.get("collected_service") == "transfer_employer"
+          and not set(old) & set(ci) and ci.get("full_name") == "Mina Koh")
+    prefs = {"requirement": "general housework", "household": "2 adults", "home_type": "HDB",
+             "home_size": "3 bedrooms 2 bathrooms", "helper_room": "own room", "pets": "no",
+             "preferred_nationality": "Indonesian", "helper_profile": "30-40", "special_requirements": "no",
+             "budget": "600", "rest_day": "weekly", "referral_source": "Google"}
+    r, out = await _finish(w, prefs, verdict=tr, limit=16)
+    check("Dec29 3: ...and the new list holds none of the old answers",
+          "Here's what I have" in out[-1] and not re.search(r"lost money|condo|3 and 5|Childcare", out[-1], re.I))
+    r, out = await w.turn("yes", verdict=tr)
+    closed_topics = {"blocked_topics": {"transfer_employer": {"id": "t1", "ticket_number": "CB-2026-0601", "status": "open"}}}
+    w.extra = {**lead, **closed_topics}
+    r, out = await w.turn("I want to hire a new helper too", verdict=nh)
+    ci = r.get("collected_info") or {}
+    check("Dec29 3: after a closed enquiry the next one starts with the name only",
+          len(w.tickets) == 1 and r.get("collected_service") == "new_hiring" and ci.get("full_name") == "Mina Koh"
+          and not set(prefs) & set(ci) and "or switch to" not in " ".join(out))
+    # idle
+    async def idle(hours, off=False, topics=None):
+        x = ConfirmWorld("new_hiring")
+        await x.turn("I want to hire a helper", verdict=nh)
+        await x.turn("Mina Koh", ext={"full_name": "Mina Koh"}, verdict=nh)
+        await x.turn("childcare, condo", ext={"requirement": "childcare", "home_type": "condo"}, verdict=nh)
+        x.extra = {"hours_since_last_message": hours, **({"blocked_topics": topics} if topics else {})}
+        ctx = patch.object(cfx, "FRESH_ENQUIRY_RESET", False) if off else contextlib.nullcontext()
+        with ctx:
+            res, sent = await x.turn("I want direct hire, my own helper",
+                                     verdict={"intent": "direct_hiring", "service_type": "direct_hiring", "confidence": 0.9})
+        return res, " ".join(sent)
+    r13, s13 = await idle(13)
+    r11, s11 = await idle(11)
+    check("Dec29 3: 12 hours idle -> fresh, no switch prompt, name kept; 11 hours -> still the same intake",
+          "or switch to" not in s13 and r13.get("collected_service") == "direct_hiring"
+          and r13["collected_info"].get("full_name") == "Mina Koh" and "requirement" not in r13["collected_info"]
+          and "or switch to" in s11 and r11["collected_info"].get("requirement") == "childcare")
+    _, s_off = await idle(13, off=True)
+    check("Dec29 3 off: 13 hours idle -> the switch prompt, as before", "or switch to" in s_off)
+    p1 = {T.HELPER_COMPLAINT: {"id": "c1", "ticket_number": "CB-2026-0700", "status": "open", "complaint_level": "P1"}}
+    vals = {"collected_service": "new_hiring", "collected_info": {"full_name": "Mina", "requirement": "x"}}
+    base = {"incoming_text": "hello", "history_text": "", "hours_since_last_message": 40, "contact_type": "employer"}
+    check("Dec29 3: an open P1/P2 case is never reset by idleness; a P3 or none is",
+          cfx.fresh_enquiry_reset(vals, {**base, "blocked_topics": p1}, None) == {}
+          and cfx.fresh_enquiry_reset(vals, {**base, "blocked_topics": {
+              T.HELPER_COMPLAINT: {**p1[T.HELPER_COMPLAINT], "complaint_level": "P2"}}}, None) == {}
+          and cfx.fresh_enquiry_reset(vals, {**base, "blocked_topics": {}}, None).get("fresh_enquiry"))
+    check("Dec29 3: the reset never names a complaint key",
+          not any("complaint" in k for k in cfx.fresh_patch(vals, "hi")))
+
+    # 4. Continue or switch.
+    nl, dl = T.service_label("new_hiring"), T.service_label("direct_hiring")
+    pick = lambda m: ts.choice(m, nl, dl, current="new_hiring", new="direct_hiring")  # noqa: E731
+    want = {"Direct hiring": "switch", "direct hire": "switch", "the second one": "switch", "switch": "switch",
+            "2": "switch", "my own helper, direct": "switch", "Hiring a new helper": "continue", "new hiring": "continue",
+            "the first one": "continue", "continue": "continue", "1": "continue",
+            "continue with the hiring first": "continue", "hmm": None}
+    got = {m: pick(m) for m in want}
+    check(f"Dec29 4: an answer naming either one is read as that one {[m for m in want if got[m] != want[m]]}", got == want)
+    dv = {"intent": "direct_hiring", "service_type": "direct_hiring", "confidence": 0.95}
+    w = ConfirmWorld("new_hiring")
+    await w.turn("Would like to hire a new helper", verdict=nh)
+    await w.turn("Mina Koh", ext={"full_name": "Mina Koh"}, verdict=nh)
+    r, out = await w.turn("i want direct hire to bring in my helper from philippines how does it goes about ?", verdict=dv)
+    check("Dec29 4: mid-intake the switch is asked", "or switch to" in " ".join(out))
+    r, out = await w.turn("Direct hiring", verdict=dv)
+    check("Dec29 4: 'Direct hiring' continues with the direct hire and its next question",
+          out and "?" in out[-1] and r.get("collected_service") == "direct_hiring"
+          and (r.get("last_question") or {}).get("key") in {f.key for f in T.fields_for("direct_hiring")}
+          and "let's continue" not in " ".join(out) and r["collected_info"].get("full_name") == "Mina Koh")
+    with patch.object(settings, "topic_switch_answer", False):
+        check("Dec29 4 off: 'Direct hiring' was read as 'continue' (the live defect)", pick("Direct hiring") == "continue")
+
+    # 5 and 6. Replacement.
+    w = ConfirmWorld("replacement")
+    await w.turn("Hi I am looking to replacement my current helper.", verdict=rp)
+    r, out = await w.turn("Yes, i am mina here\nI would want to replace my current helper. And looking for a new helper.",
+                          ext={"full_name": "Mina"}, verdict=rp)
+    check("Dec29 5: the current helper's name is not asked: the next question is how long she has been there",
+          (r.get("last_question") or {}).get("key") == "helper_tenure"
+          and "helper_name" not in (r.get("missing_field_keys") or []))
+    await w.turn("2 Years", ext={"helper_tenure": "2 years"}, verdict=rp)
+    r, out = await w.turn("Reason she want to go back hometown to get married",
+                          ext={"reason": "she wants to go back to her hometown to get married"}, verdict=rp)
+    check("Dec29 6: 'replacement, or just to send her home?' is not asked: they said replace",
+          "or just to send her home" not in " ".join(out) and r.get("service_type") == "replacement")
+    r, out = await _finish(w, {"current_helper_exit": "going home", "timeline": "asap",
+                               "replacement_preferences": "Myanmar, fresh"}, verdict=rp)
+    check("Dec29 5: ...and the list has no helper's name line when none was given",
+          "Here's what I have" in out[-1] and "Helper's name" not in out[-1])
+    w = ConfirmWorld("replacement")
+    r, out = await w.turn("I want to replace my helper Rosa", ext={"helper_name": "Rosa"}, verdict=rp)
+    check("Dec29 5: a volunteered name is kept", (r.get("collected_info") or {}).get("helper_name") == "Rosa")
+    with patch.object(T, "REPLACEMENT_NO_HELPER_NAME", False):
+        check("Dec29 5 off: her name is asked, as before",
+              "helper_name" in [f.key for f in T.missing_fields("replacement", {"full_name": "Mina"})])
+    going = "she wants to go back home"
+    said = "You: Hi\nClient: I want to replace my helper"
+    r6 = await classify(going, said, verdict=rp, service_type="replacement", collected_service="replacement")
+    fresh6 = await classify(going, "You: Hi\nClient: hello", verdict=rp)
+    with patch.object(cfx, "ANSWER_ALREADY_GIVEN", False):
+        off6 = await classify(going, said, verdict=rp, service_type="replacement", collected_service="replacement")
+    sb = importlib.import_module("app.graph.send_back")
+    check("Dec29 6: asked only when nothing said so far answers it; off = asked, as before",
+          not r6.get("end_turn") and fresh6.get("reply", "").endswith(sb.CLARIFY_QUESTION)
+          and off6.get("reply", "").endswith(sb.CLARIFY_QUESTION))
+    words = "We are a family of 2, condo, 4 bedroom + 3 toilet, prefer myanmar, and 1 small dog"
+    keys = {"home_type", "home_size", "household", "pets", "preferred_nationality"}
+    check("Dec29 6: intake answers stated outright are read from the chat",
+          set(cfx.given_answers(words, keys)) == keys
+          and cfx.given_answers("hello, do you have Filipino or Indonesian helpers who like pets?", keys) == {})
+    w = ConfirmWorld("transfer_employer", intent="transfer")
+    await w.turn("Hi", verdict={"intent": "greeting", "service_type": None, "confidence": 0.9})
+    r, out = await w.turn("Any helper not scare of pets\nMyanmar\nTransfer\ni need urgently", verdict=tr)
+    check("Dec29 6: 'any helper ... transfer' settles the direction, never asked",
+          (r.get("collected_info") or {}).get("transfer_direction") == "taking on a transfer helper")
+
+    # 7. The price.
+    route = lambda **k: _graph.route_after_rag({"incoming_text": "how much do you charge?", "history_text": "",  # noqa: E731
+                                                "intent": "fee_enquiry", "service_type": "fee_enquiry", "blocked_topics": {}, **k})
+    check("Dec29 7: a price question is answered, never qualified; a live intake's answer still belongs to it",
+          route() == "response_generator"
+          and route(intent="new_hiring", service_type="new_hiring", incoming_text="how much to hire a helper") == "response_generator"
+          and route(intent="new_hiring", service_type="new_hiring", incoming_text="I want to hire a helper") == "info_collector"
+          and route(incoming_text="600", history_text="You: What is your budget?", service_type="new_hiring",
+                    collected_service="new_hiring") == "info_collector")
+    with patch.object(cfx, "PRICE_DIRECT", False):
+        check("Dec29 7 off: fee_enquiry's own questions, as before", route() == "info_collector")
+    calls = []
+
+    async def search(query, **kw):
+        calls.append(kw.get("service_type"))
+        return [{"id": f"{kw.get('service_type')}-{n}", "question": "fee", "answer": f"The agency fee is $1,{n}88 for a {n} helper.",
+                 "service_type": kw.get("service_type") or "general", "similarity": 0.6} for n in ("4", "1", "2")]
+    seen = {}
+
+    async def model(system, user, **kw):
+        seen["system"] = system
+        return "The agency fee is $1,488, $1,188 or $1,288."
+    st = {"conversation_id": 1, "phone": CLIENT, "contact_type": "unknown", "intent": "fee_enquiry", "service_type": "fee_enquiry",
+          "incoming_text": "how much do you charge?", "history_text": "", "blocked_topics": {}, "collected_info": {}}
+    with patch.object(importlib.import_module("app.services.rag"), "search", new=search):
+        got = await rr.rag_retriever(dict(st))
+    with patch.object(_rg, "complete", new=model):
+        ans = await _rg.response_generator({**st, **got})
+    check("Dec29 7: 'how much do you charge?' retrieves new-hire and transfer fees and gives them, no question first",
+          {"new_hiring", "transfer"} <= set(calls) and "Give EVERY option" in seen["system"]
+          and "$1,488" in ans["reply"] and "?" not in ans["reply"] and not ans.get("needs_handover"))
+    rep = {**st, "contact_type": "employer", "service_type": "replacement", "collected_service": "replacement",
+           "incoming_text": "Will I need to pay another agency fee?", "rag_matches": [], "rag_context": "", "rag_best_score": 0.5,
+           "last_question": {"key": "current_helper_exit", "text": "x"}}
+
+    async def promise(*a, **kw):
+        return "I'll confirm the cost and come back to you."
+    with patch.object(_rg, "complete", new=promise):
+        a7 = await _rg.response_generator(dict(rep))
+        with patch.object(cfx, "PRICE_DIRECT", False):
+            b7 = await _rg.response_generator(dict(rep))
+    check("Dec29 7: 'another agency fee?' on a replacement gets the package rule and the pending question, no gap offer",
+          "6 months" in a7["reply"] and a7["reply"].endswith("?") and not a7.get("needs_handover") and b7["reply"] == kg.OFFER)
+
+    # 8. Counts.
+    cases = {"1, 1 years old": "1 child, aged 1", "2, 3 and 5": "2 children, aged 3 and 5", "1": "1 child",
+             "2 kids, 4 and 7": "2 children, aged 4 and 7", "one, 8 months": "1 child, aged 8 months",
+             "my 2 kids are 4 and 7": "2 children, aged 4 and 7", "3 years old": "1 child, aged 3",
+             "3 kids aged 2, 5 and 8": "3 children, aged 2, 5 and 8", "1 child 1 year old": "1 child, aged 1"}
+    got = {k: (cfx.children_value(p) if (p := cfx.parse_children(k)) and p["sure"] else None) for k in cases}
+    check(f"Dec29 8: count and ages {[(k, got[k]) for k in cases if got[k] != cases[k]]}", got == cases)
+    check("Dec29 8: two ways to read it -> not sure; no number -> nothing",
+          all(not cfx.parse_children(x)["sure"] for x in ("3 and 5", "2, 5 years old", "2 kids, 5"))
+          and cfx.parse_children("still small") is None)
+
+    async def kids(answer, model_says, on=True):
+        x = ConfirmWorld("new_hiring")
+        await x.turn("I want to hire a helper", verdict=nh)
+        await x.turn("Mina Koh", ext={"full_name": "Mina Koh"}, verdict=nh)
+        rr_, _o = await x.turn("childcare", ext={"requirement": "childcare"}, verdict=nh)
+        assert (rr_.get("last_question") or {}).get("key") == "children_detail", rr_.get("last_question")
+        with patch.object(cfx, "COUNT_PARSE", on):
+            return await x.turn(answer, ext={"children_detail": model_says}, verdict=nh)
+    r, out = await kids("1, 1 years old", "2 children, both 1")
+    check("Dec29 8: the client's chat: one child aged 1 is filed, whatever the model read",
+          r["collected_info"]["children_detail"] == "1 child, aged 1" and "2 children" not in " ".join(out))
+    r, out = await kids("3 and 5", "2 children")
+    check("Dec29 8: an ambiguous answer is said back, and the intake goes on",
+          'I\'ve noted "3 and 5"' in out[0] and out[0].count("?") >= 1 and r["collected_info"]["children_detail"] == "3 and 5")
+    r, out = await kids("1, 1 years old", "2 children, both 1", on=False)
+    check("Dec29 8 off: the model's reading, as before", r["collected_info"]["children_detail"] == "2 children, both 1")
+    check("Dec29 8: 'your 2 children' is put right",
+          cfx.with_right_child_count("Who lives with you besides your 2 children?", "1 child, aged 1")
+          == "Who lives with you besides your child?"
+          and cfx.with_right_child_count("besides your 2 children", "2 children, aged 3 and 5") == "besides your 2 children")
+
+    # 9. $420.
+    rows = json.loads((Path(__file__).parent / "eval" / "kb_fixture.json").read_text(encoding="utf-8"))
+    hl = " ".join((x.get("answer") or "") for x in rows if x.get("service_type") == "home_leave")
+    loader = (Path(__file__).parent / "load_service_notes.py").read_text(encoding="utf-8")
+    check("Dec29 9: a Filipino home leave is $420 in the loader and the fixture, never $400",
+          "$420 for a Filipino" in hl and "$400" not in hl and "It is $420 for a Filipino" in loader
+          and "It is $400" not in loader and "$420 for an urgent" in loader)
+
+
+@contextlib.contextmanager
+def _dec29_off():
+    """The 29 Dec fixes switched off: every earlier scenario describes e836de6."""
+    _cfx = importlib.import_module("app.graph.client_facts")
+    with contextlib.ExitStack() as stack:
+        for name in ("NAME_NEVER_REASK", "KB_GAP_NOT_FOR_SERVICES", "FRESH_ENQUIRY_RESET", "TOPIC_SWITCH_ANSWER",
+                     "ANSWER_ALREADY_GIVEN", "PRICE_DIRECT", "COUNT_PARSE"):
+            stack.enter_context(patch.object(_cfx, name, False))
+        stack.enter_context(patch.object(settings, "topic_switch_answer", False))
+        stack.enter_context(patch.object(ticket_service, "REPLACEMENT_NO_HELPER_NAME", False))
+        yield
+
+
 @contextlib.contextmanager
 def _dec28_off():
     """The 28 Dec fixes switched off: every earlier scenario describes 103c716."""
@@ -6055,21 +6394,24 @@ async def main() -> int:
                      scenario_send_back_format, scenario_live_3766,
                      _as_of_c1750d3(scenario_complaint_dec18), _before_name_first(scenario_complaint_followups),
                      _before_name_first(scenario_p1_pending), scenario_name_first, scenario_dec21b,
-                     scenario_dec21c, scenario_adlc_fixes, scenario_dec28, scenario_dec28b):
+                     scenario_dec21c, scenario_adlc_fixes, scenario_dec28, scenario_dec28b, scenario_dec29):
         try:
-            if scenario in (scenario_dec28, scenario_dec28b):
+            if scenario is scenario_dec29:
                 await scenario()
+            elif scenario in (scenario_dec28, scenario_dec28b):
+                with _dec29_off():
+                    await scenario()
             elif scenario is scenario_adlc_fixes:
-                with _dec28_off():
+                with _dec29_off(), _dec28_off():
                     await scenario()
             elif scenario is scenario_dec21c:
-                with _dec28_off(), _adlc_off():
+                with _dec29_off(), _dec28_off(), _adlc_off():
                     await scenario()
             elif scenario is scenario_dec21b:
-                with _dec28_off(), _adlc_off(), _dec21c_off():
+                with _dec29_off(), _dec28_off(), _adlc_off(), _dec21c_off():
                     await scenario()
             else:
-                with _dec28_off(), _adlc_off(), _dec21c_off(), _dec21b_off():
+                with _dec29_off(), _dec28_off(), _adlc_off(), _dec21c_off(), _dec21b_off():
                     await scenario()
         except Exception as exc:  # noqa: BLE001 - a crash is a failure, by name
             results.append((f"{scenario.__name__} CRASHED: {type(exc).__name__}: {exc}", False))

@@ -104,6 +104,13 @@ class Confirm:
 
 
 @dataclass
+class Payload:
+    """From here on, the webhook's payload says this too (hours idle, a lead row)."""
+
+    values: dict[str, Any]
+
+
+@dataclass
 class Case:
     id: str
     title: str
@@ -607,6 +614,149 @@ case("send-back-name-with-home", "A send-back name reply that mentions home and 
      [service_is("send_back"), no_reply_has(r"home leave|continue with .+ first", "no home leave, no switch question"),
       no_reply_has(r"how long has|reason you would like to replace", "not the replacement intake")],
      source="2026-12-28 TOPIC_SWITCH_NATURAL regression", tags=("send_back", "dec28"))
+
+# --- 29 Dec 2026: the client's live testing on e836de6 (names made up) ----------
+_NO_GAP = no_reply_has(re.escape(kb_gap.OFFER[:40]), "never the KB-gap offer")
+_NAME_Q_ANY = r"(?:may|could|can) i (?:know|have|get) your (?:full )?name|what(?:'s| is) your name"
+
+case("dec29-1-name-on-record", "A client whose name we hold is never asked for it",
+     ["Hi", "I want to hire a helper", "childcare for my son"],
+     [no_reply_has(_NAME_Q_ANY, "never asks the name"), never_asked("full_name"), service_is("new_hiring")],
+     source="2026-12-29 NAME_NEVER_REASK", tags=("name", "dec29"), contact="employer",
+     payload={"record_name": "Mina Koh"})
+
+case("dec29-1-name-given-earlier", "A name given in passing is kept through a change of service",
+     ["Hi I am looking to replace my current helper", "Yes, i am mina here. I would want to replace my current helper",
+      "Hi, I would like to renew the work permit for my other helper"],
+     [custom("the name is asked once at most", lambda w: (
+         sum(bool(re.search(_NAME_Q_ANY, r, re.I)) for r in w.replies) <= 1, "")),
+      custom("Mina is held", lambda w: ("mina" in str((w.last_result.get("collected_info") or {}).get("full_name")).lower(),
+                                        str(w.last_result.get("collected_info"))))],
+     source="2026-12-29 NAME_NEVER_REASK", tags=("name", "dec29"))
+
+case("dec29-2-howto-new-hire", "'How do I go about it, able to guide me?' starts the hiring flow with the process",
+     ["Hi \U0001F44B\n\nI\u2019m looking into hiring a new helper for my home.\nHow do i goes about it. \n\nAble to guide me ?"],
+     [_NO_GAP, service_is("new_hiring"), tickets(0), reply_has(r"(?s)(4 to 6|4-6|weeks).*2\. ", 0, "the timeline and numbered steps"),
+      reply_has(r"\?", 0, "and the intake starts"), figures_only_from_kb()],
+     source="2026-12-29 KB_GAP_NOT_FOR_SERVICES", tags=("kb", "dec29"))
+
+case("dec29-2-howto-mid-intake", "...and the same with a hiring intake already open",
+     ["Would like to hire a new helper", "Mina Koh",
+      "I'm looking into hiring a new helper for my home. How do i go about it. Able to guide me ?"],
+     [_NO_GAP, service_is("new_hiring"), tickets(0), reply_has(r"(?s)(4 to 6|4-6|weeks).*2\. ", 2, "the timeline and numbered steps")],
+     source="2026-12-29 KB_GAP_NOT_FOR_SERVICES", tags=("kb", "dec29"))
+
+case("dec29-2-howto-services", "A how-to on a renewal, a transfer and a home leave is never a gap",
+     ["how do I go about renewing my helper's work permit?"],
+     [_NO_GAP, service_is("renewal"), tickets(0)],
+     source="2026-12-29 KB_GAP_NOT_FOR_SERVICES", tags=("kb", "dec29"))
+
+_OLD_LEAD = {"matched_lead": {"id": "lead-1", "lead_number": "L-9001", "full_name": "Mina Koh", "source": "phone_call",
+                              "requirement": "return helper to agency due to lost money incident",
+                              "preferred_nationality": "Filipino", "lead_kind": "employer"},
+             "matched_lead_id": "lead-1", "matched_lead_number": "L-9001", "lead_kind": "employer"}
+
+case("dec29-3-old-enquiry-never-listed", "A new enquiry after an unconfirmed one: nothing old in the new list",
+     ["looking for a new helper, myanmar", "childcare for my 2 kids, 3 and 5, condo 4 bedrooms 3 toilets, we have a dog",
+      "Hi", "I'm looking to hire a transfer helper who is currently in Singapore.",
+      Intake(answers={"requirement": "general housework", "pets": "no pets", "home_type": "HDB",
+                      "home_size": "3 bedrooms and 2 bathrooms", "household": "2 adults",
+                      "preferred_nationality": "Indonesian"})],
+     [service_is("transfer_employer"), no_reply_has(r"lost money", "the old phone enquiry is never read back"),
+      no_reply_has(r"continue with .+ first, or switch", "no switch prompt on a new enquiry"),
+      no_reply_has(_NAME_Q_ANY, "never asks the name"),
+      custom("the list holds only this enquiry's answers", lambda w: (
+          CONFIRM_HEAD in w.last and not re.search(r"condo|3 and 5|dog", w.last, re.I) and "Indonesian" in w.last,
+          w.last[:300]))],
+     source="2026-12-29 FRESH_ENQUIRY_RESET", tags=("fresh", "dec29"), contact="employer", payload=_OLD_LEAD)
+
+case("dec29-3-idle", "Twelve hours without a message: the next message is a new enquiry",
+     ["I want to hire a helper", "Mina Koh", "childcare for my 2 kids, 3 and 5, we live in a condo",
+      Payload({"hours_since_last_message": 13}), "looking for a direct hire, my own helper from the Philippines"],
+     [service_is("direct_hiring"), no_reply_has(r"continue with .+ first, or switch", "no switch prompt"),
+      custom("only the name came with them", lambda w: (
+          not {"requirement", "children_detail", "home_type"} & set(w.last_result.get("collected_info") or {})
+          and "mina" in str(w.last_result.get("collected_info")).lower(), str(w.last_result.get("collected_info")))),
+      custom("the name is asked once", lambda w: (sum(bool(re.search(_NAME_Q_ANY, r, re.I)) for r in w.replies) <= 1, ""))],
+     source="2026-12-29 FRESH_ENQUIRY_RESET", tags=("fresh", "dec29"))
+
+case("dec29-4-switch-by-name", "'Direct hiring' to continue-or-switch goes to the direct hire",
+     ["Would like to hire a new helper", "Mina Koh", "i want direct hire to bring in my own helper from philippines",
+      "Direct hiring"],
+     [reply_has(r"continue with .+ first, or switch to", 2, "asked once"), service_is("direct_hiring"),
+      reply_has(r"\?", 3, "with the next question"), no_reply_has(r"let's continue", "not the hiring flow"),
+      reply_has(r"^(?!.*first-timer)", 3, "no new-hire question"), tickets(0)],
+     source="2026-12-29 TOPIC_SWITCH_ANSWER", tags=("switch", "dec29"))
+
+case("dec29-4-switch-first-one", "'the first one' continues the current flow",
+     ["Would like to hire a new helper", "Mina Koh", "i want direct hire to bring in my own helper from philippines",
+      "the first one"],
+     [service_is("new_hiring"), reply_has(r"\?", 3, "with the pending question")],
+     source="2026-12-29 TOPIC_SWITCH_ANSWER", tags=("switch", "dec29"))
+
+case("dec29-5-replacement", "A replacement never asks the current helper's name or replacement-or-home",
+     ["Hi I am looking to replacement my current helper.",
+      "Yes, i am mina here \n\nI would want to replace my current helper. And looking for a new helper. Do you have any Myanmar helper Fresh or indonesia helper ?",
+      "2 Years", "Reason she want to go back hometown to get married", Intake(answers={"replacement_preferences": "Myanmar, fresh is fine"}), Confirm()],
+     [service_is("replacement"), never_asked("helper_name"), tickets(1),
+      no_reply_has(r"helper(?:'|\u2019)s name|name of your (?:current )?helper", "never asks her name"),
+      no_reply_has(r"or just to send her home", "never asks replacement or home")],
+     source="2026-12-29 REPLACEMENT_NO_HELPER_NAME, ANSWER_ALREADY_GIVEN", tags=("replacement", "dec29"))
+
+case("dec29-5-replacement-volunteered", "...but a name the client volunteers is kept",
+     ["I want to replace my current helper, her name is Rosa. I'm Mina Koh", Intake(), Confirm()],
+     [service_is("replacement"), never_asked("helper_name"), tickets(1),
+      custom("Rosa is on the ticket", lambda w: ("rosa" in str(w.tickets[-1].get("captured_info")).lower() if w.tickets else False, ""))],
+     source="2026-12-29 REPLACEMENT_NO_HELPER_NAME", tags=("replacement", "dec29"))
+
+case("dec29-5-replacement-fee", "'Will I need to pay another agency fee?' mid-replacement is answered, not a gap",
+     ["My helper has been with me for one month, but she cannot follow my instructions. Can I request a replacement?",
+      "Mina. Can I choose a different nationality for the replacement?", "Will I need to pay another agency fee?"],
+     [_NO_GAP, service_is("replacement"), never_asked("helper_name"), tickets(0),
+      reply_has(r"6 months|package", 2, "the replacement rule is stated")],
+     source="2026-12-29 PRICE_DIRECT", tags=("replacement", "fee", "dec29"))
+
+case("dec29-6-already-given", "Answers given up front are not asked for again",
+     ["Hi, I'm Mina Koh, looking for a Myanmar transfer helper already in Singapore for housework. "
+      "We are 3 adults in a condo, 4 bedrooms and 3 toilets, no pets", Intake()],
+     [service_is("transfer_employer"), never_asked("full_name"), never_asked("transfer_direction"),
+      never_asked("preferred_nationality"), never_asked("home_type"), never_asked("home_size"), never_asked("pets")],
+     source="2026-12-29 ANSWER_ALREADY_GIVEN", tags=("given", "dec29"))
+
+case("dec29-7-price-new-hire", "'How much to hire a helper' gives every nationality's fee, no questions",
+     ["how much is it to hire a new helper?"],
+     [reply_has(r"1,?428", 0, "Filipino"), reply_has(r"1,?188", 0, "Indonesian"), reply_has(r"1,?168", 0, "Myanmar"),
+      question_count_at_most(0, 0), figures_only_from_kb(), tickets(0)],
+     source="2026-12-29 PRICE_DIRECT", tags=("fee", "dec29"))
+
+case("dec29-7-price-bare", "'How much do you charge?' is answered with the fees, no questions",
+     ["how much do you charge?"],
+     [reply_has(r"1,?428|1,?688", 0, "a fee is stated"), question_count_at_most(0, 0), figures_only_from_kb(),
+      _NO_GAP, tickets(0)],
+     source="2026-12-29 PRICE_DIRECT", tags=("fee", "dec29"))
+
+case("dec29-7-price-mid-intake", "'how much is the fee?' mid-intake: every option, then the pending question",
+     ["Hi, I want to hire a helper", "Mina Koh", "how much is the fee?"],
+     [reply_has(r"1,?428", 2, "Filipino"), reply_has(r"1,?188", 2, "Indonesian"), reply_has(r"1,?168", 2, "Myanmar"),
+      reply_has(r"\?", 2, "the pending question follows"), service_is("new_hiring"), figures_only_from_kb()],
+     source="2026-12-29 PRICE_DIRECT", tags=("fee", "dec29"))
+
+case("dec29-7-price-home-leave", "Home leave price: $420 Filipino, $250 Indonesian, nothing asked first",
+     ["how much is home leave?"],
+     [reply_has(r"\$420", 0, "$420"), reply_has(r"\$250", 0, "$250"), no_reply_has(r"\$400", "never $400"),
+      question_count_at_most(0, 0)],
+     source="2026-12-29 PRICE_DIRECT, FIX 9", tags=("fee", "dec29"))
+
+case("dec29-8-one-child", "'1, 1 years old' is one child aged 1",
+     ["I want to hire a helper", "Mina Koh", "childcare", "1, 1 years old", Intake(answers={"household": "3 people, 2 adults and 1 child"})],
+     [no_reply_has(r"\b(?:2|two) (?:children|kids)", "never two children"),
+      custom("one child on the list", lambda w: (bool(re.search(r"Children: 1", w.last)), w.last[:300]))],
+     source="2026-12-29 COUNT_PARSE", tags=("count", "dec29"))
+
+case("dec29-9-home-leave-420", "A Filipino helper's home leave closes at $420",
+     ["Hi i am enquiry about home leave for my Philippines helper from 1 April 2027 to 11 April 2027", Intake(), Confirm()],
+     [service_is("home_leave"), tickets(1), any_reply_has(r"\$420", "$420 is stated"), no_reply_has(r"\$400", "never $400")],
+     source="2026-12-29 FIX 9", tags=("fee", "home_leave", "dec29"))
 
 # --- follow-ups on an open ticket -----------------------------------------------
 case("vague-action-on-open-ticket", "'please send the video' on an open ticket is asked about, no new ticket",

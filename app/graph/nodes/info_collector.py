@@ -20,6 +20,7 @@ from app.graph.complaint import (
     complaint_opening,
     states_a_complaint,
 )
+from app.graph import client_facts
 from app.graph import guards
 from app.graph.guards import (
     claire_has_spoken,
@@ -72,12 +73,15 @@ from app.graph.prompts.templates import (
     ANSWER_THEN_ASK_INSTRUCTION,
     COLLECTOR_INSTRUCTION,
     EXTRACTION_SYSTEM,
+    EXTRACTION_ALREADY_GIVEN_NOTE,
     EXTRACTION_SAID_NOTE,
     EXTRACTION_USER,
     ENQUIRY_OVERVIEW_NOTE,
     FEE_ANSWER_NOTE,
     FEE_HANDOVER_INSTRUCTION,
     FEE_NEEDS_NATIONALITY_NOTE,
+    PRICE_OPTIONS_NOTE,
+    HOW_TO_NOTE,
     FEE_NOT_HELD_FOR_NATIONALITY_NOTE,
     HANDOVER_CLOSER_INSTRUCTION,
 )
@@ -453,7 +457,7 @@ _NATIONALITY_DEPENDENT = re.compile(
 # harder: for a passport renewal the nationality changes the paperwork, but for
 # home leave it changes the paperwork AND the lead time AND the price. The
 # Philippines needs her ORIGINAL passport, a ticket itinerary and six embassy
-# forms returned with original signatures, takes about 4 weeks and costs $400.
+# forms returned with original signatures, takes about 4 weeks and costs $420.
 # Indonesia needs copies and one form we provide, takes about 2 weeks and costs
 # $250. Answer the wrong one and the client has budgeted the wrong amount
 # against the wrong deadline and gathered the wrong documents.
@@ -1216,6 +1220,14 @@ def _transfer_direction_said(
         return ""
     releasing = bool(_RELEASES_THEIR_OWN.search(text))
     taking_on = bool(_TAKES_ON_A_TRANSFER.search(text))
+    if client_facts.ANSWER_ALREADY_GIVEN and not releasing and not taking_on:
+        # Said a message or two earlier, or across several short ones ("Any
+        # helper not scared of pets" / "Myanmar" / "Transfer").
+        text = client_facts.this_enquiry(dict(state))
+        releasing = bool(_RELEASES_THEIR_OWN.search(text))
+        taking_on = bool(_TAKES_ON_A_TRANSFER.search(text) or (
+            re.search(r"\b(?:any|need|want|looking\s+for)\b[^.?!\n]{0,20}\b(?:helper|maid)\b", text, re.I)
+            and re.search(r"\btransfer\b", text, re.I)))
     if releasing == taking_on:
         return ""
     return _RELEASING_VALUE if releasing else _TAKING_ON_VALUE
@@ -1258,6 +1270,12 @@ def _settled_transfer_direction(
     return ""
 
 
+def _speaks_as_helper(state: ConversationState) -> bool:
+    """The helper herself, on a number that may be her employer's."""
+    return bool(_home_leave_for_herself(state) or _HOLDER_IS_SENDER in (state.get("flagged_once") or [])
+                or _whose_passport(state, dict(state.get("collected_info") or {})) == "sender")
+
+
 def _known_fields(
     state: ConversationState, service_type: str | None = None
 ) -> dict[str, str]:
@@ -1272,6 +1290,15 @@ def _known_fields(
     # one from a record, a lead, a case, a placement or the WhatsApp profile.
     if record_name and not _names.NAME_GUARD_ENABLED:
         known["full_name"] = record_name[:300]
+    # 29 Dec 2026 (NAME_NEVER_REASK, the client's instruction): a name we hold -
+    # given in this chat, on their record or their lead - is used, not asked for.
+    # "I'm not X" still takes it back (name_removed). Not on a helper's own
+    # flow: the number may be her employer's, and she has her own confirmation.
+    if (client_facts.NAME_NEVER_REASK and service_type not in ticket_service.CANDIDATE_SERVICES
+            and not (service_type in ("home_leave", "passport_renewal") and _speaks_as_helper(state))):
+        stored = client_facts.held_name(dict(state))
+        if stored:
+            known["full_name"] = stored[:300]
 
     # Thomas, 2026-10-15: a helper is not asked "Is this the best number to
     # reach you on?" - she is writing from it. No digits here: collected values
@@ -1397,6 +1424,11 @@ def _known_fields(
         # from an earlier test chat on the same number. A lead's name is never
         # the client's name in this conversation.
         if _names.NAME_GUARD_ENABLED and column == "full_name":
+            continue
+        # 29 Dec 2026: the lead's other columns are what an EARLIER enquiry said
+        # (live: a phone call's "return helper to agency due to lost money
+        # incident" was listed as this hire's help needed). Never prefilled.
+        if client_facts.FRESH_ENQUIRY_RESET and column != "full_name":
             continue
         value = str(lead.get(column) or "").strip()
         # 'not provided' is what the collector records for a field the client
@@ -3807,7 +3839,8 @@ def enquiry_overview_due(state: ConversationState) -> bool:
     # answered on its own, not with the whole overview (2026-10-28).
     if state.get("answer_only"):
         return False
-    if not (asks_for_process(message) or _WANTS_TO_KNOW.search(message)):
+    how_to = client_facts.KB_GAP_NOT_FOR_SERVICES and client_facts.asks_how_to(message)
+    if not (asks_for_process(message) or _WANTS_TO_KNOW.search(message) or how_to):
         return False
     contact = effective_contact_type(state)
     service = ticket_service.resolve_service(state.get("service_type"), contact)
@@ -3819,7 +3852,14 @@ def enquiry_overview_due(state: ConversationState) -> bool:
     if state.get("collected_service") == service and any(
         (state.get("asked_field_counts") or {}).values()
     ):
-        return False
+        # 29 Dec 2026: "how do I go about it, able to guide me?" with a question
+        # or two already asked still gets the process, once per conversation.
+        return bool(
+            how_to and client_facts.service_request(message)
+            and f"overview:{service}" not in (state.get("flagged_once") or [])
+            and not _confirm.pending(state, service)
+            and ticket_service.missing_fields(service, state.get("collected_info") or {})
+        )
     return True
 
 
@@ -4400,7 +4440,8 @@ async def _extract(
     want_said = (_confirm.CONFIRM_BEFORE_CLOSE_ENABLED
                  and service_type in _confirm.CONFIRM_SERVICES)
     result = await complete_json(
-        EXTRACTION_SYSTEM + (EXTRACTION_SAID_NOTE if want_said else ""),
+        EXTRACTION_SYSTEM + (EXTRACTION_ALREADY_GIVEN_NOTE if client_facts.ANSWER_ALREADY_GIVEN else "")
+        + (EXTRACTION_SAID_NOTE if want_said else ""),
         EXTRACTION_USER.format(
             fields=field_lines,
             captured=captured_lines,
@@ -4525,7 +4566,8 @@ async def _extract(
         if (
             key in _CARE_TYPE_FIELDS
             and not asked.get(key)
-            and not _mentions_care(state.get("incoming_text") or "")
+            and not _mentions_care(
+                request_words if client_facts.ANSWER_ALREADY_GIVEN else state.get("incoming_text") or "")
         ):
             logger.info(
                 "Conversation %s: ignoring '%s' for '%s' - the client's message "
@@ -4641,7 +4683,8 @@ async def _extract(
             DIRECT_HIRE_TIMELINE_MISMATCH
             and key == "helper_availability"
             and not asked.get(key)
-            and not states_a_time(state.get("incoming_text") or "")
+            and not states_a_time(
+                request_words if client_facts.ANSWER_ALREADY_GIVEN else state.get("incoming_text") or "")
         ):
             logger.info(
                 "Conversation %s: ignoring '%s' for 'helper_availability' - the "
@@ -4685,7 +4728,8 @@ async def _extract(
         if (
             key == "replacement_preferences"
             and not asked.get(key)
-            and not _describes_a_helper(state.get("incoming_text") or "")
+            and not _describes_a_helper(
+                request_words if client_facts.ANSWER_ALREADY_GIVEN else state.get("incoming_text") or "")
         ):
             logger.info(
                 "Conversation %s: ignoring '%s' for '%s' - the client's message "
@@ -4742,6 +4786,8 @@ async def _extract(
 # 16 Dec 2026 (CONFIRM_BEFORE_CLOSE): the client's own words, field by field,
 # carried out of the extraction under this key and stored as said_info.
 SAID_KEY = "_said"
+# COUNT_PARSE: an answer about the children that can be read two ways, this turn.
+_UNCLEAR_CHILDREN: contextvars.ContextVar[str] = contextvars.ContextVar("unclear_children", default="")
 _SAID_THIS_TURN: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "said_this_turn", default=None)
 
@@ -4881,7 +4927,7 @@ async def _open_lead_early(
 # (Indonesian), then "i want to know about home leave service because my helper
 # want to home". `nationality` carried over, so the home leave was quoted on the
 # Indonesian route - $250, about 2 weeks, copies only - for a helper named Yoyo
-# whose nationality nobody had asked. A Filipino helper's is $400, about 4
+# whose nationality nobody had asked. A Filipino helper's is $420, about 4
 # weeks, and her ORIGINAL passport. Asking costs one question; guessing quotes
 # the wrong price, the wrong date and the wrong documents.
 _HELPER_SPECIFIC_NATIONALITY = frozenset({"passport_renewal", "home_leave"})
@@ -5279,7 +5325,9 @@ def _undelivered_question(state: ConversationState, switched: bool) -> str | Non
 
 
 async def info_collector(state: ConversationState) -> dict[str, Any]:
+    overview = client_facts.KB_GAP_NOT_FOR_SERVICES and enquiry_overview_due(state)
     said_token = _SAID_THIS_TURN.set({})
+    _UNCLEAR_CHILDREN.set("")
     try:
         result = await _info_collector(state)
         said = _SAID_THIS_TURN.get() or {}
@@ -5287,7 +5335,16 @@ async def info_collector(state: ConversationState) -> dict[str, Any]:
         _SAID_THIS_TURN.reset(said_token)
     if said:
         result = {**result, "said_info": said}
+    if overview and result.get("collected_service"):
+        result = {**result, "flagged_once": [
+            *(result.get("flagged_once") or []), f"overview:{result['collected_service']}"]}
     written = result.get("reply")
+    if client_facts.COUNT_PARSE and result.get("reply") and not result.get("reply_is_fixed"):
+        filed = {**(state.get("collected_info") or {}), **(result.get("collected_info") or {})}
+        result["reply"] = client_facts.with_right_child_count(result["reply"], filed.get("children_detail"))
+        unclear = _UNCLEAR_CHILDREN.get()
+        if unclear and not result.get("info_complete"):
+            result["reply"] = f"{client_facts.ambiguous_children_line(unclear)}\n\n{result['reply']}"
     named = helpers_named_in(state, result)
     if named:
         result["helpers_named"] = named
@@ -5508,6 +5565,30 @@ async def _info_collector(state: ConversationState) -> dict[str, Any]:
     return result
 
 
+def _children_from_words(state: ConversationState, extracted: dict[str, Any],
+                         previous: dict[str, Any]) -> dict[str, Any]:
+    """How many children and how old, read off the client's words (COUNT_PARSE)."""
+    message = (state.get("incoming_text") or "").strip()
+    last = state.get("last_question") if isinstance(state.get("last_question"), dict) else {}
+    held = str(previous.get("children_detail") or "").strip()
+    asked_now = not last.get("lines") and "children_detail" in (last.get("key"), last.get("partner"))
+    if asked_now and not held:
+        answer = next((ln.strip() for ln in message.splitlines() if re.search(r"\d|\b(?:one|two|three|four|five)\b", ln, re.I)), "")
+        parsed = client_facts.parse_children(answer) if answer and len(answer.split()) <= 14 else None
+        if parsed and parsed["sure"]:
+            return {**extracted, "children_detail": client_facts.children_value(parsed)}
+        if parsed:
+            _UNCLEAR_CHILDREN.set(answer[:80])
+            return {**extracted, "children_detail": answer[:300]}
+        return extracted
+    # Already answered: only a message that talks about the children changes it.
+    if (held and extracted.get("children_detail")
+            and not re.search(client_facts._CHILD, message, re.I)
+            and not _confirm.pending(state, state.get("collected_service"))):
+        return {k: v for k, v in extracted.items() if k != "children_detail"}
+    return extracted
+
+
 async def _collect(state: ConversationState) -> dict[str, Any]:
     # §3 and the routing rule: a helper looking for work produces intent
     # new_hiring exactly as an employer does, and must not be asked an
@@ -5570,8 +5651,17 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
     # The two flows ask the same questions (ticket._hiring_field), so every
     # answer the new flow also asks is kept, with its ask count. Answers are
     # only ever added or updated. False = only the portable keys carry.
+    # 29 Dec 2026 (FRESH_ENQUIRY_RESET): the last enquiry is already with our
+    # team, so this is a new one - only the client's name comes with them.
+    closed = bool(
+        client_facts.FRESH_ENQUIRY_RESET and switched and client_facts.enquiry_closed(
+            dict(state), state.get("blocked_topics"), state.get("completed_topics"),
+            ticket_service.topic_key_for(
+                state.get("collected_service"), contact_type, state.get("collected_service"))))
+    if closed:
+        carried_over = {k: v for k, v in carried_over.items() if k == "full_name"}
     sibling_switch = (
-        SIBLING_SWITCH_KEEPS_ANSWERS and switched and not restart
+        SIBLING_SWITCH_KEEPS_ANSWERS and switched and not restart and not closed
         and {state.get("collected_service"), service_type} <= _HIRING_SIBLINGS
     )
     kept_counts: dict[str, int] = {}
@@ -5615,6 +5705,8 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
         # as a brand-new conversation gets EXTRACTION_USER's own
         # "(no earlier messages)" fallback.
         extraction_state["history_text"] = ""
+    elif state.get("fresh_enquiry"):
+        extraction_state["history_text"] = client_facts.fresh_lines(state.get("history_text") or "")
     else:
         extraction_state["history_text"] = _history_since(
             state.get("history_text") or "", state.get("collected_since")
@@ -5717,6 +5809,21 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
         extracted = {k: v for k, v in extracted.items() if k != "helper_name"}
 
     extracted = {**known, **extracted}
+    if client_facts.COUNT_PARSE and "children_detail" in allowed_keys:
+        extracted = _children_from_words(state, extracted, previous)
+    found: dict[str, str] = {}
+    if client_facts.ANSWER_ALREADY_GIVEN:
+        open_keys = {
+            f.key for f in ticket_service.applicable_fields(
+                service_type, {**previous, **extracted}, include_undecided=True)
+            if not str({**previous, **extracted}.get(f.key) or "").strip() and not asked.get(f.key)
+        }
+        words = client_facts.this_enquiry(dict(state), switched=switched)
+        found = client_facts.given_answers(words, open_keys)
+        if found:
+            logger.info("Conversation %s: %s already given in the chat - not asked",
+                        state.get("conversation_id"), ", ".join(sorted(found)))
+            extracted = {**found, **extracted}
     # A value a call replaced is still in the chat history, and the extractor would
     # read it straight back. Only this message can change it now.
     if settings.call_context_enabled:
@@ -5759,6 +5866,19 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
                     state.get("conversation_id"), place)
         extracted = {**extracted, "helper_transfer_case": place}
         collected = {**collected, "helper_transfer_case": place}
+
+    # 29 Dec 2026: "a Myanmar transfer helper already in Singapore" is what they
+    # are looking for, not a helper they have in mind - someone taking a helper on
+    # is asked neither question (the extractor filled it on the opening turn,
+    # before the direction had closed the gate, and her name was asked for).
+    if (client_facts.ANSWER_ALREADY_GIVEN and service_type == ticket_service.TRANSFER_EMPLOYER
+            and not asked.get("helper_in_mind") and collected.get("helper_in_mind")
+            and not str(collected.get("helper_name") or "").strip()
+            and collected.get("helper_in_mind") != ticket_service.RECOMMENDATIONS_VALUE
+            and ticket_service._TAKING_ON_TRANSFER.state(
+                {**collected, **({"transfer_direction": direction} if direction else {})}) == "open"):
+        extracted = {k: v for k, v in extracted.items() if k != "helper_in_mind"}
+        collected = {k: v for k, v in collected.items() if k != "helper_in_mind"}
 
     if direction:
         logger.info(
@@ -5943,7 +6063,7 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
         and not _ASKS_SOMETHING.search(state.get("incoming_text") or "")
         and not any(
             str(v or "").strip() and str(previous.get(k) or "") != str(v)
-            for k, v in extracted.items()
+            for k, v in extracted.items() if found.get(k) != v
         )
         and pending_key in {f.key for f in ticket_service.missing_fields(service_type, collected)}
         and _first_line(last_q.get("text")).strip() in last_bot_line(state.get("history_text") or "")
@@ -6845,6 +6965,10 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
     # before this node on every turn, so the records are in state and the answer
     # can go out with the next question rather than being ignored.
     answer_first = ANSWER_THEN_ASK_INSTRUCTION if client_asked else ""
+    if (client_facts.PRICE_DIRECT and client_asked and guards.asks_about_price(state.get("incoming_text") or "")
+            and ticket_service.fee_varies_by_nationality(service_type)
+            and not lead_service.nationality_in_play(collected, state.get("incoming_text"))):
+        answer_first += PRICE_OPTIONS_NOTE
     # Step 5 Batch E item 2: "why this much?" is told what the fee covers.
     if guards.WHY_THE_PRICE_EVERY_PATH and guards.asks_why_the_price(
         state.get("incoming_text") or ""
@@ -6865,9 +6989,15 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
                 collected, state.get("incoming_text")
             )
             if not nat:
-                answer_first += FEE_NEEDS_NATIONALITY_NOTE
+                # ...a how-to is answered with the process, not a price list.
+                answer_first += (PRICE_OPTIONS_NOTE if client_facts.PRICE_DIRECT
+                                 and guards.asks_about_price(state.get("incoming_text") or "") else FEE_NEEDS_NATIONALITY_NOTE)
             elif not ticket_service.fee_is_known_for(service_type, nat):
                 answer_first += FEE_NOT_HELD_FOR_NATIONALITY_NOTE
+        how_to = client_facts.KB_GAP_NOT_FOR_SERVICES and client_facts.asks_how_to(
+            state.get("incoming_text") or "")
+        if how_to:
+            answer_first = answer_first.replace(FEE_NEEDS_NATIONALITY_NOTE, "") + HOW_TO_NOTE
         small_ticket_note = purpose_note = nationality_note = location_note = ""
         if _ROUTE_BY_NATIONALITY.get(service_type or "") and not nat_known:
             answer_first += OVERVIEW_ROUTE_NOTE
@@ -7261,7 +7391,8 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             )
         # If generation degenerates, fall back to the field's own hand-written
         # question from SERVICE_FIELDS — less warm, but always correct.
-        reply = await _write(
+        async def _reply_once() -> str:
+            return await _write(
             # The rule's own row is grounding for this one turn, so its date is
             # not binned as an invented figure (Batch C item 7).
             {**dict(state), "rag_context": (state.get("rag_context") or "") + "\n" + rest_day_rule}
@@ -7295,6 +7426,15 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
             previous_answered=previous_answered,
             stepped=overview,
         )
+        reply = await _reply_once()
+        # A how-to answered without its steps ("the timeline depends...") is
+        # written once more; the second answer stands.
+        if (overview and client_facts.KB_GAP_NOT_FOR_SERVICES and state.get("rag_matches")
+                and client_facts.asks_how_to(state.get("incoming_text") or "")
+                and not re.search(r"(?m)^\s*2\.\s", reply or "")):
+            logger.info("Conversation %s: the how-to answer had no steps - writing it once more",
+                        state.get("conversation_id"))
+            reply = await _reply_once()
         if overview:
             reply = _question_on_its_own_line(reply)
         if helper_note and ASK_ONCE_ABOUT_KNOWN_HELPER:
@@ -7318,7 +7458,8 @@ async def _collect(state: ConversationState) -> dict[str, Any]:
                 and _ASKS_NATIONALITY.search(reply or "")):
             reply = next_field.question
         reply = without_perfect_lead_in(reply)
-        if second_ask and _same_question(reply, previous):
+        if second_ask and _same_question(reply, previous) and not (
+                overview and client_facts.KB_GAP_NOT_FOR_SERVICES):
             reply = f"{_SORRY_UNCLEAR} {reply}"
         if empathy_due:
             # Change 2: "Thanks <name>." first; the fixed fallback when the
@@ -7779,7 +7920,7 @@ async def _write(
             temperature=0.45,
             # A four-part briefing does not fit in 140. Same budget the stepped
             # path in response_generator uses; every other turn is unchanged.
-            max_tokens=460 if stepped else 140,
+            max_tokens=(700 if client_facts.KB_GAP_NOT_FOR_SERVICES else 460) if stepped else 140,
         )
     except Exception:  # noqa: BLE001
         logger.exception("Collector reply generation failed")

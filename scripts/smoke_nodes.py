@@ -132,6 +132,7 @@ _MM_PASSPORT_BRIEFING_REPLY = (
 # Thomas's removals, 2026-10-15 (ticket.ASK_*): the smoke states follow the switch.
 from app.services.ticket import ASK_RELIGION as _ASK_RELIGION  # noqa: E402
 from app.services.ticket import SPECIAL_REQUIREMENTS_Q_ENABLED as _SPECIAL_REQ  # noqa: E402
+from app.graph.client_facts import PRICE_DIRECT as _PRICE_DIRECT  # noqa: E402 - 29 Dec 2026
 from app.services.ticket import TRANSFER_HELPER_IN_MIND as _HELPER_IN_MIND  # noqa: E402 - 28 Dec 2026
 
 def _contact_pref_last(state: dict) -> dict:
@@ -660,7 +661,7 @@ CASES = [
       "history_text": "bot: Which country is her passport from?"}),
     # Home leave, the two halves of the route branch. A cost question with the
     # nationality unknown must raise the caveat; once she is Filipino it must
-    # not, because there is then one answer and it is $400.
+    # not, because there is then one answer and it is $420.
     ("info_collector", "home leave, no nationality",
      {"service_type": "home_leave", "intent": "home_leave",
       "incoming_text": "how much does home leave cost",
@@ -3077,7 +3078,8 @@ CASES = [
       "incoming_text": "how much is the agency fee for a new hire?",
       "collected_info": {},
       "history_text": "client: hi\nbot: Hello",
-      "_expect_prompt": "DEPENDS ON THE HELPER'S NATIONALITY"}),
+      # 29 Dec 2026 (PRICE_DIRECT): every option in one reply, nothing asked.
+      "_expect_prompt": "Give EVERY option" if _PRICE_DIRECT else "DEPENDS ON THE HELPER'S NATIONALITY"}),
     # ...and once she is named it is an ordinary fee question again. Named via
     # `preferred_nationality`, which is the field the EMPLOYER flow actually
     # collects - the collector read `nationality` alone until 2026-09-22, so
@@ -3730,9 +3732,9 @@ async def _fees_doc_checks() -> list[tuple[str, bool]]:
                 ic.after_a_break({"hours_since_last_message": 6})
                 and not ic.after_a_break({"hours_since_last_message": 5.9})))
     plain = g.state_fixed_fee_plainly(
-        "The fee is approximately $400, and our agent will confirm the exact amount.",
-        "Home leave - cost: It is $400 for a Filipino helper and $250 for an Indonesian helper.")
-    out.append(("fees doc: PH home leave $400 is stated plainly", plain == "The fee is $400."))
+        "The fee is approximately $420, and our agent will confirm the exact amount.",
+        "Home leave - cost: It is $420 for a Filipino helper and $250 for an Indonesian helper.")
+    out.append(("fees doc: PH home leave $420 is stated plainly", plain == "The fee is $420."))
     got = g.with_after_mom_approval(
         "It takes approximately 5 to 6 weeks for a Filipino helper coming from overseas.")
     out.append(("fees doc E: an overseas direct-hire span says 'after MOM approval'",
@@ -4565,7 +4567,7 @@ async def _batch_b2_checks() -> list[tuple[str, bool]]:
                     await intro_turn(intro, spoken) == intro))
 
     # Batch C item 12: the $40 urgent fee only when they asked for urgent.
-    closing = ("It costs $400 and takes about 4 weeks. An urgent request costs an additional "
+    closing = ("It costs $420 and takes about 4 weeks. An urgent request costs an additional "
                "$40.\n\nA live agent will connect with you shortly.")
 
     async def home_leave_turn(reply, message, history="", service="home_leave"):
@@ -4575,7 +4577,7 @@ async def _batch_b2_checks() -> list[tuple[str, bool]]:
             return (await graph_module.run_turn(
                 "t", {"incoming_text": message, "history_text": history}))["reply"]
 
-    plain = "It costs $400 and takes about 4 weeks.\n\nA live agent will connect with you shortly."
+    plain = "It costs $420 and takes about 4 weeks.\n\nA live agent will connect with you shortly."
     out.append(("conditional fee: $40 urgent dropped when nobody asked",
                 await home_leave_turn(closing, "regular home leave") == plain))
     out.append(("conditional fee: kept when they said it is urgent",

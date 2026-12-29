@@ -55,6 +55,7 @@ else:
     print("[rules] RULES_FROM_DB=false - checking the code defaults")
 import app.services.lead as _lead
 import app.graph.names as _names
+import app.graph.client_facts as _cfacts  # 29 Dec 2026
 from app.graph.guards import quotes_hiring_package_cost as q
 import app.graph.guards as _guards
 from app.graph.guards import (
@@ -1275,7 +1276,9 @@ rows = [
  ("cost question mid-service is answered, not collected",
   g.route_after_rag(money_on_top), "response_generator"),
  ("a cost question on its own still collects",
-  g.route_after_rag(money_alone), "info_collector"),
+  # 29 Dec 2026 (PRICE_DIRECT): "just give the price" - answered, not qualified.
+  g.route_after_rag(money_alone),
+  "response_generator" if _cfacts.PRICE_DIRECT else "info_collector"),
  # --- 2026-09-18: ...and a cost question that NAMES a service ------------
  # The door the 2026-09-07 fix left open. That one keyed on another service
  # being ESTABLISHED; here the service is named in the very message asking the
@@ -2505,7 +2508,8 @@ rows = [
  ("a client on our file is greeted, not asked",
   ico._known_fields({"customer_name": "Vaidik", "record_name": "Vaidik Dubey"},
                     "passport_renewal").get("full_name"),
-  None if _names.NAME_GUARD_ENABLED else "Vaidik Dubey"),
+  # 29 Dec 2026 (NAME_NEVER_REASK): a name on record is used, never asked for.
+  None if _names.NAME_GUARD_ENABLED and not _cfacts.NAME_NEVER_REASK else "Vaidik Dubey"),
  # Was "every other flow still uses the push name", asserting Vaidik.
  # new_hiring was the last flow that did, and on 2026-09-16 the agency
  # asked for it to stop, so the control is now the same both ways.
@@ -2515,7 +2519,8 @@ rows = [
  ("...and greets a client whose name is on our file",
   ico._known_fields({"customer_name": "Vaidik", "record_name": "Vaidik Dubey"},
                     "new_hiring").get("full_name"),
-  None if _names.NAME_GUARD_ENABLED else "Vaidik Dubey"),
+  # 29 Dec 2026 (NAME_NEVER_REASK): a name on record is used, never asked for.
+  None if _names.NAME_GUARD_ENABLED and not _cfacts.NAME_NEVER_REASK else "Vaidik Dubey"),
  # --- the same, for the other two flows that never asked, 2026-09-09 ---
  # Agency, testing a work permit renewal: "the chatbot is asking directly
  # name of helper, not saying that before, may I know your name". It was not
@@ -2603,7 +2608,8 @@ rows = [
  ("and a client on our file is greeted on a home leave",
   ico._known_fields({"customer_name": "Vaidik", "record_name": "Vaidik Dubey"},
                     "home_leave").get("full_name"),
-  None if _names.NAME_GUARD_ENABLED else "Vaidik Dubey"),
+  # 29 Dec 2026 (NAME_NEVER_REASK): a name on record is used, never asked for.
+  None if _names.NAME_GUARD_ENABLED and not _cfacts.NAME_NEVER_REASK else "Vaidik Dubey"),
  # Every employer flow, checked as a set rather than one at a time, so a new
  # one cannot be added without the field. lead.py's copy deliberately, not
  # ticket_creator.py's - the two disagree and the ticket_creator copy is dead
@@ -4250,7 +4256,7 @@ rows = [
                        if r["service_type"] == "home_leave")], []),
  # --- home leave, 2026-09-08 ------------------------------------------
  # The nationality decides the documents, the lead time AND the price - PH
- # needs her ORIGINAL passport plus a ticket itinerary, 4 weeks, $400; ID
+ # needs her ORIGINAL passport plus a ticket itinerary, 4 weeks, $420; ID
  # needs copies, 2 weeks, $250. Quote the wrong route and the client has
  # budgeted the wrong amount against the wrong deadline. The flow asked
  # only her name and the travel dates, so there was nothing to route on.
@@ -4759,7 +4765,7 @@ rows = [
  ("a name on file fills the field, so it is never asked for",
   ico._known_fields({"record_name": "tunaktun"},
                     "passport_renewal").get("full_name"),
-  None if _names.NAME_GUARD_ENABLED else "tunaktun"),
+  "Tunaktun" if _cfacts.NAME_NEVER_REASK else None if _names.NAME_GUARD_ENABLED else "tunaktun"),
  ("a number with nothing on file still gets the question",
   "full_name" in ico._known_fields({"record_name": ""}, "passport_renewal"), False),
  # `replacement` joined 2026-09-10 - same complaint, same words, a third time.
@@ -5747,7 +5753,7 @@ rows += [
       "passport_renewal", "MM", _PP_ROW)[0],
   _guards.nationality_fee_deferral("passport_renewal", "MM") + " It takes some weeks."),
  ("...nor a Myanmar home leave any fee at all, records or not",
-  _nf_cut("The fee is $400.", "home_leave", "MM"), True),
+  _nf_cut("The fee is $420.", "home_leave", "MM"), True),
  ("...while a Filipino and an Indonesian passport renewal still show $450",
   (_nf_cut("The fee is $450.", "passport_renewal", "PH", _PP_ROW),
    _nf_cut("The fee is $450.", "passport_renewal", "ID", _PP_ROW)), (False, False)),
@@ -6046,12 +6052,12 @@ rows += [
  ("...the guard reads which figures the records state exactly",
   sorted(_guards.fixed_fee_figures(
       "Work permit renewal is $695. It is approximately $450 for a Filipino helper. "
-      "It is $400 for a Filipino helper and $250 for an Indonesian helper. Flight costs "
+      "It is $420 for a Filipino helper and $250 for an Indonesian helper. Flight costs "
       "vary: Philippines S$300-500. The levy is $300 a month.")),
-  ["250", "400", "695"]),
+  ["250", "420", "695"]),
  ("...and states those plainly, leaving the others alone",
-  (_guards.state_fixed_fee_plainly("It is about $400 for a Filipino helper.",
-                                   "It is $400 for a Filipino helper."),
+  (_guards.state_fixed_fee_plainly("It is about $420 for a Filipino helper.",
+                                   "It is $420 for a Filipino helper."),
    _guards.state_fixed_fee_plainly("The approximate $695 covers the renewal. A live agent will "
                                    "confirm the exact amount and connect with you shortly.",
                                    "Work permit renewal is $695."),
@@ -6059,7 +6065,7 @@ rows += [
                                    "Her salary is $650. The service fee is $650."),
    _guards.state_fixed_fee_plainly("The cost is approximately $695 and flights are about "
                                    "$300-500.", "Work permit renewal is $695.")),
-  ("It is $400 for a Filipino helper.",
+  ("It is $420 for a Filipino helper.",
    "The $695 covers the renewal. A live agent will connect with you shortly.",
    "The fee is $650. Her salary is around $650.",
    "The cost is approximately $695 and flights are about $300-500.")),
@@ -6333,20 +6339,20 @@ rows += [
  # item 12
  ("C item 12: the $40 urgent fee goes unless the client stated urgency",
   (_guards.without_unasked_conditional_fee(
-      "It is $400. An urgent request costs an additional $40.", "regular home leave"),
+      "It is $420. An urgent request costs an additional $40.", "regular home leave"),
    _guards.without_unasked_conditional_fee(
-      "It is $400. An urgent request costs an additional $40.", "it is a family emergency"),
+      "It is $420. An urgent request costs an additional $40.", "it is a family emergency"),
    _guards.without_unasked_conditional_fee(
       "Here is what we need:\n1. Her passport\n2. If rushed, an extra $40\n3. Her itinerary",
       "regular leave")),
-  ("It is $400.", "It is $400. An urgent request costs an additional $40.",
+  ("It is $420.", "It is $420. An urgent request costs an additional $40.",
    "Here is what we need:\n1. Her passport\n2. Her itinerary")),
  ("...an urgency sentence with no fee stays, and it runs on home leave",
-  (_guards.without_unasked_conditional_fee("It is $400. If it is urgent, let us know.", "x"),
+  (_guards.without_unasked_conditional_fee("It is $420. If it is urgent, let us know.", "x"),
    tuple("CONDITIONAL_FEE_ONLY_IF_ASKED" in inspect.getsource(m)
          for m in (importlib.import_module("app.graph.graph").run_turn,
                    importlib.import_module("app.api.admin")))),
-  ("It is $400. If it is urgent, let us know.", (True, True))),
+  ("It is $420. If it is urgent, let us know.", (True, True))),
  ("...and the collector runs it on every ordinary question turn",
   ("with_the_question_asked(reply, next_field)" in inspect.getsource(_ic_b),
    _ic_b.REPLY_ASKS_ITS_QUESTION),

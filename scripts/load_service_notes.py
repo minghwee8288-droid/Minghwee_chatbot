@@ -1193,7 +1193,7 @@ ROWS: list[dict[str, Any]] = [
     # The route is decided by nationality and it changes MORE here than it does
     # for a passport renewal: the Philippines needs the ORIGINAL passport, a
     # ticket itinerary and six embassy forms returned with original signatures,
-    # takes about 4 weeks and costs $400; Indonesia needs copies and one form we
+    # takes about 4 weeks and costs $420 (was $400 until 2026-12-29); Indonesia needs copies and one form we
     # provide, takes about 2 weeks and costs $250. Quote the wrong one and the
     # client has the wrong price, the wrong deadline and the wrong paperwork.
     # info_collector._ROUTE_BY_NATIONALITY covers the turns where we do not yet
@@ -1301,7 +1301,7 @@ ROWS: list[dict[str, Any]] = [
         "section_heading": "Home leave - cost",
         "question": "How much does home leave cost?",
         "answer": (
-            "It is $400 for a Filipino helper and $250 for an Indonesian helper. That "
+            "It is $420 for a Filipino helper and $250 for an Indonesian helper. That "
             "covers the embassy endorsement and the paperwork we handle for you. "
             "Flights are separate, and who pays for them follows what your employment "
             "contract says. If a Filipino helper's application has to be rushed there "
@@ -1317,7 +1317,7 @@ ROWS: list[dict[str, Any]] = [
         "question": "Can my helper's home leave be arranged urgently?",
         "answer": (
             "For a Filipino helper, yes - there is an additional $40 on top of the "
-            "$400 for an urgent request, and the embassy will want proof of the "
+            "$420 for an urgent request, and the embassy will want proof of the "
             "urgency or a letter of explanation setting out why it cannot wait, so "
             "have that ready. Without an urgent request, allow the usual 4 weeks "
             "because the appointment still has to be booked."
@@ -1582,7 +1582,7 @@ ROWS: list[dict[str, Any]] = [
     # WHERE A FEE IS STATED it goes in: work permit renewal $695, and this
     # closes the last standing content gap - "no agency fee for work permit
     # renewal anywhere in the KB" has been open since 2026-09-04. Passport
-    # renewal ($450) and home leave ($400 / $250) were already loaded and match.
+    # renewal ($450) and home leave ($400 / $250; $420 since 2026-12-29) were already loaded and match.
     #
     # WHERE A FEE IS NOT STATED nothing is invented. Their instruction: "the
     # service which do not have the timeline and cost that means we dont have to

@@ -157,4 +157,6 @@ WHO_REMOVED_REPLY = (
     "wrong. I've removed it. May I know your name?"
 )
 WHO_KNOWN_REPLY = "You told me your name is {name} earlier in this chat."
+# 29 Dec 2026 (NAME_NEVER_REASK): a name on their record or their lead.
+WHO_HELD_REPLY = "I have your name as {name}. If that isn't right, just tell me."
 WHO_NONE_REPLY = "I don't have your name yet. May I know your name?"

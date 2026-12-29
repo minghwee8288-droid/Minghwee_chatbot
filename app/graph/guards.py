@@ -51,7 +51,7 @@ def _digit_forms(text: str) -> set[str]:
 # renewal, a passport, an insurance policy are quoted freely.
 # `replacement`, `transfer` and `transfer_employer` joined on 2026-09-08, when
 # the agency sent the consolidated cost + timeline table. It states a fee for
-# work permit renewal ($695), passport renewal ($450) and home leave ($400 /
+# work permit renewal ($695), passport renewal ($450) and home leave ($420 /
 # $250) and explicitly does NOT state one for these three or for hiring - their
 # instruction: "the service which do not have the timeline and cost ... live
 # agent will handle that". The knowledge base is not empty of figures for them

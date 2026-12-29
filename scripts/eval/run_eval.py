@@ -74,6 +74,8 @@ async def run_case(case: case_defs.Case, kb: FixtureKB, show: bool) -> dict:
         for step in case.steps:
             if isinstance(step, case_defs.Intake):
                 await _intake(world, step)
+            elif isinstance(step, case_defs.Payload):
+                world.extra.update(step.values)
             elif isinstance(step, case_defs.Confirm):
                 for _ in range(step.max_turns):
                     result, _out = await world.turn("yes")

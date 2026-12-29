@@ -395,6 +395,25 @@ class Settings(BaseSettings):
     transfer_helper_in_mind: bool = True
     kb_gap_offer_handover: bool = True
     topic_switch_natural: bool = True
+    # 29 Dec 2026, client live testing on e836de6, each false = that behaviour
+    # exactly: a name we hold is never asked for again; a request or how-to about
+    # one of our services starts that service, never the KB-gap offer; a new
+    # enquiry starts clean (only the name kept) after a closed one, after
+    # FRESH_ENQUIRY_IDLE_HOURS without a message, or when the client greets us
+    # and asks for a different service; an answer naming a service to "continue
+    # or switch?" follows that service; a replacement does not ask the current
+    # helper's name; an answer already in the chat is used, not asked for; a
+    # price question is answered from the records without qualifying it first;
+    # "1, 1 years old" is one child aged 1.
+    name_never_reask: bool = True
+    kb_gap_not_for_services: bool = True
+    fresh_enquiry_reset: bool = True
+    fresh_enquiry_idle_hours: float = 12
+    topic_switch_answer: bool = True
+    replacement_no_helper_name: bool = True
+    answer_already_given: bool = True
+    price_direct: bool = True
+    count_parse: bool = True
 
     # The WhatsApp Business app can send greeting and away messages by itself.
     # They arrive as outbound messages the bot did not send, which the agent

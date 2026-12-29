@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from app.config import settings
+from app.graph import client_facts
 from app.graph.guards import (
     asks_about_price,
     asks_for_documents,
@@ -766,6 +767,71 @@ async def _with_replacement_fees(
     return out
 
 
+# 29 Dec 2026 (PRICE_DIRECT): "how much do you charge?" with no service named is
+# answered with every agency fee we state, so all of them have to be retrieved.
+PRICE_OPTION_QUERIES = (
+    ("new_hiring", "How much is the agency fee for a new hire helper?"),
+    ("transfer", "How much is the agency fee for a transfer helper?"),
+)
+
+
+# 29 Dec 2026 (KB_GAP_NOT_FOR_SERVICES): "how do I go about it, able to guide me?"
+# is answered with the steps and the time it takes, so those rows come first -
+# a new hire's nine fee rows otherwise fill the overview set.
+HOW_TO_QUERIES = ("What is the process for {service}?", "What happens after I confirm, step by step ({service})",
+                  "How long does it take for {service}?")
+
+
+async def _with_how_to_rows(
+    matches: list[dict], service: str | None, contact: str | None, nationality: str | None
+) -> list[dict]:
+    readable = _readable_service(service) if service else ""
+    found, seen = [], set()
+    for query in HOW_TO_QUERIES if readable else ():
+        for row in await rag.search(query.format(service=readable), service_type=service, contact_type=contact,
+                                    nationality=nationality, match_count=2):
+            key = row.get("id") or row.get("question")
+            if key not in seen and row.get("service_type") == service:
+                seen.add(key)
+                found.append(row)
+    rows = found + [m for m in matches if (m.get("id") or m.get("question")) not in seen]
+    # "There is no single answer..." beside a row that gives the span makes the
+    # model say it depends; the span is what they asked for.
+    definite = [m for m in rows if not _NO_SINGLE_ANSWER.match(str(m.get("answer") or ""))]
+    return definite if any(re.search(r"\bweeks?\b", str(m.get("answer") or "")) for m in definite) else rows
+
+
+_NO_SINGLE_ANSWER = re.compile(r"\s*There is no single answer", re.IGNORECASE)
+
+
+def _price_options_due(state: ConversationState) -> bool:
+    return bool(
+        client_facts.PRICE_DIRECT
+        and (state.get("intent") == "fee_enquiry" or asks_about_price(state.get("incoming_text") or ""))
+        and _subject_service(state) in ("", None, "fee_enquiry", "new_hiring", "transfer", "transfer_employer")
+        and _retrieval_audience(state) != "candidate"
+    )
+
+
+async def _with_price_options(
+    matches: list[dict], contact: str | None, subject: str | None = None, nationality: str | None = None
+) -> list[dict]:
+    """Every agency fee we state for the service asked about (both hiring
+    services when none is named), ahead of the other rows."""
+    found, seen = [], set()
+    only = _aliased(subject) if subject and subject != "fee_enquiry" else None
+    for service, query in PRICE_OPTION_QUERIES:
+        if only and service != only:
+            continue
+        for row in await rag.search(query, service_type=service, contact_type=contact,
+                                    nationality=nationality, match_count=3):
+            key = row.get("id") or row.get("question")
+            if key not in seen and row.get("service_type") == service:
+                seen.add(key)
+                found.append(row)
+    return found + [m for m in matches if (m.get("id") or m.get("question")) not in seen]
+
+
 def _briefing_cost_due(state: ConversationState, nationality: str | None) -> bool:
     """A closing briefing for a service whose price we state, for a
     nationality we hold one for."""
@@ -859,11 +925,15 @@ async def rag_retriever(state: ConversationState) -> dict[str, Any]:
     )
     if overview:
         matches = await _with_overview_extras(matches, service, contact, nationality)
+        if client_facts.KB_GAP_NOT_FOR_SERVICES and client_facts.asks_how_to(state.get("incoming_text") or ""):
+            matches = await _with_how_to_rows(matches, service, contact, nationality)
     elif briefing and _briefing_cost_due(state, nationality):
         if (state.get("service_type") or "") == "replacement":
             matches = await _with_replacement_fees(matches, state, contact)
         else:
             matches = await _with_briefing_cost(matches, state, service, contact, nationality)
+    if _price_options_due(state) and not briefing:
+        matches = await _with_price_options(matches, contact, _subject_service(state), nationality)
     best = rag.best_similarity(matches)
 
     # A service filter can starve a question the knowledge base can answer.

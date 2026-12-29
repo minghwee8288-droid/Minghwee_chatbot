@@ -13,6 +13,7 @@ from app.graph.closure import is_closing, is_pure_acknowledgement, needs_no_repl
 from app.graph import confirm as _confirm
 from app.graph.guards import (
     answering_our_question,
+    asks_for_documents,
     asks_own_helper_rights,
     claire_has_spoken,
     confirms_being_a_helper,
@@ -1318,6 +1319,9 @@ async def intent_classifier(state: ConversationState) -> dict[str, Any]:
     # all and would be thrown away by such a gate.
     if service_type in SOFT_SERVICES:
         named_in_money = _named_service(message)
+        # 29 Dec 2026 (PRICE_DIRECT): "how much to hire a helper" names one too.
+        if not named_in_money and _client_facts.PRICE_DIRECT and service_type == "fee_enquiry":
+            named_in_money = _client_facts.service_in(message)
         if named_in_money and named_in_money != service_type:
             logger.info(
                 "Conversation %s: %r is a %s question naming %r - answering it as "
@@ -1590,6 +1594,7 @@ def _clarify_decision(state: ConversationState, message: str, intent: str) -> di
 # Each piece is behind its own switch (app/config.py); with all of them off
 # neither hook below changes anything.
 from app.graph import anything_else as _anything_else  # noqa: E402
+from app.graph import client_facts as _client_facts  # noqa: E402
 from app.graph import kb_gap as _kb_gap  # noqa: E402
 from app.graph import topic_switch as _topic_switch  # noqa: E402
 from app.graph import corrections as _corrections  # noqa: E402
@@ -1661,6 +1666,10 @@ async def _name_question(state: ConversationState, message: str) -> dict[str, An
         reply = _names.WHO_KNOWN_REPLY.format(name=_names.valid_client_name(given) or given)
         reason = "asked who they are - the name they gave in this chat"
         return {**update, "reply": reply, "intent_reasoning": reason}
+    elif (_client_facts.NAME_NEVER_REASK and not state.get("name_removed")
+          and _client_facts.held_name(state)):
+        reply = _names.WHO_HELD_REPLY.format(name=_client_facts.held_name(state))
+        return {**update, "reply": reply, "intent_reasoning": "asked who they are - the name we hold"}
     elif state.get("name_removed") or stale or collected_name:
         removed = str(state.get("name_removed") or stale or collected_name)
         reply = _names.WHO_REMOVED_REPLY.format(name=_names.valid_client_name(removed) or removed)
@@ -1765,12 +1774,16 @@ def _topic_switch_answer(state: ConversationState, message: str) -> dict[str, An
         return None
     current, new = pending.get("current"), pending.get("new")
     picked = _topic_switch.choice(message, ticket_service.service_label(current),
-                                  ticket_service.service_label(new))
+                                  ticket_service.service_label(new), current=current, new=new)
     if picked == "switch" and new:
         logger.info("Conversation %s: switching from %s to %s at the client's choice",
                     state.get("conversation_id"), current, new)
+        asked = str(pending.get("message") or "").strip()
         return {"intent": new if new in ALL_INTENTS else "other", "service_type": new,
                 "intent_confidence": 1.0, "topic_switch_offer": None,
+                # The request that raised the question is answered now ("how
+                # does it go about?"), and what it said is not asked again.
+                **({"incoming_text": f"{asked}\n{message}"} if asked else {}),
                 "intent_reasoning": "the client chose to switch service"}
     if picked == "continue":
         last_q = state.get("last_question") if isinstance(state.get("last_question"), dict) else {}
@@ -1893,6 +1906,13 @@ async def _before_the_model(state: ConversationState, message: str) -> dict[str,
     return None
 
 
+def _enquiry_words(state: ConversationState, message: str) -> str:
+    """The client's own lines for the enquiry in hand, this message included."""
+    from app.graph.nodes.info_collector import _client_words
+
+    return _client_words({**state, "incoming_text": message})
+
+
 _NOT_SEND_BACK = {"dispute_assault", ticket_service.MISSING_HELPER, ticket_service.COMPLAINT}
 
 
@@ -1919,6 +1939,14 @@ def _after_the_model(
                             state.get("conversation_id"), message[:60], _send_back.SEND_BACK, service_type)
             intent = service_type = _send_back.SEND_BACK
         elif kind == "replacement":
+            intent = service_type = "replacement"
+        elif (kind == "unclear" and _client_facts.ANSWER_ALREADY_GIVEN
+              and ("replacement" in (active_service, state.get("collected_service"))
+                   or _client_facts.chose_replacement(_enquiry_words(state, message)))):
+            # They have already said it: "replace my current helper ... looking
+            # for a new helper". Why she is leaving is not a second request.
+            logger.info("Conversation %s: already a replacement - not asked again",
+                        state.get("conversation_id"))
             intent = service_type = "replacement"
         elif kind == "unclear" and "send_back_asked" not in (state.get("flagged_once") or []):
             update.update({"end_turn": True, "reply": _send_back.CLARIFY_QUESTION,
@@ -1983,6 +2011,25 @@ def _after_the_model(
                     "it - no intake", state.get("conversation_id"), service_type)
         service_type, intent = None, ("other" if intent in SERVICE_INTENTS else intent)
 
+    # 29 Dec 2026 (KB_GAP_NOT_FOR_SERVICES): "I'm looking into hiring a new
+    # helper, how do I go about it?" is a request for the service: its flow
+    # starts, with the process from the records, never a "I don't have the full
+    # details" offer. A specific question about a service is still a question.
+    if (_client_facts.KB_GAP_NOT_FOR_SERVICES and not update.get("end_turn")
+            and intent in (KB_QUESTION_INTENTS - {"fee_enquiry", "salary_enquiry"}) | {"other", "new_hiring"}):
+        wanted = _client_facts.service_request(message)
+        if wanted and wanted not in _NOT_SEND_BACK and wanted in SERVICE_INTENTS and (
+                _client_facts.asks_how_to(message) or not answer_only):
+            asker = effective_contact_type(state)
+            resolved = ticket_service.resolve_service(wanted, asker)
+            if (ticket_service.topic_key_for(resolved, asker, wanted) not in (state.get("blocked_topics") or {})
+                    and not asks_for_documents(message)):
+                logger.info("Conversation %s: %r asks for %s - starting that service",
+                            state.get("conversation_id"), message[:60], wanted)
+                intent = service_type = wanted
+                update.pop("answer_only", None)
+                update["answer_only"] = False
+
     # 28 Dec 2026 (TOPIC_SWITCH_NATURAL): a different service named outright
     # while our intake question is pending is asked about once, not jumped to.
     # Only an explicit ask (a service word plus a wanting word); never on a
@@ -1999,7 +2046,8 @@ def _after_the_model(
             and isinstance(state.get("last_question"), dict) and state["last_question"].get("key")
             and service_type in SERVICE_INTENTS and service_type not in _NOT_SEND_BACK
             and service_type not in (ticket_service.COMPLAINT, ticket_service.MISSING_HELPER)
-            and _named_service(message) and _WANTS_SERVICE.search(message)
+            and (_named_service(message) and _WANTS_SERVICE.search(message)
+                 or (_client_facts.KB_GAP_NOT_FOR_SERVICES and _client_facts.service_request(message)))
             and ticket_service.topic_key_for(active_service, contact, active_service)
             not in (state.get("blocked_topics") or {})):
         new = ticket_service.resolve_service(service_type, contact)
@@ -2009,7 +2057,10 @@ def _after_the_model(
             "end_turn": True,
             "reply": _topic_switch.question(ticket_service.service_label(active_service),
                                             ticket_service.service_label(new)),
-            "topic_switch_offer": {"current": active_service, "new": new},
+            "topic_switch_offer": {
+                "current": active_service, "new": new,
+                **({"message": message[:600]} if _client_facts.TOPIC_SWITCH_ANSWER else {}),
+            },
         })
         service_type = active_service
         if active_service in ALL_INTENTS:

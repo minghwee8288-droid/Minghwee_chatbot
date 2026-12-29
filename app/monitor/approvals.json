@@ -1,6 +1,6 @@
 {
  "pending": 21,
- "approved": 1,
+ "approved": 3,
  "entries": [
   {
    "line": 3449,
@@ -213,6 +213,22 @@
     "Thank you. May I know your name? It's fine\nto skip this if you prefer."
    ],
    "excerpt": "**Complaint order change** (21 Dec, on 0e7de5e; `COMPLAINT_SAFETY_FIRST_ALWAYS`, which replaces `COMPLAINT_NAME_FIRST`; PENDING THOMAS APPROVAL). Every complaint opens with the safety question, never the name: \"I'm so so"
+  },
+  {
+   "line": 4313,
+   "section": "Client live testing, 29 December (PENDING THOMAS APPROVAL)",
+   "status": "approved",
+   "switches": [],
+   "wording": [],
+   "excerpt": "Eight fixes, each behind a setting (default on; `false` = the earlier behaviour exactly). The home leave price is a client instruction and is APPROVED."
+  },
+  {
+   "line": 4388,
+   "section": "Client live testing, 29 December (PENDING THOMAS APPROVAL)",
+   "status": "approved",
+   "switches": [],
+   "wording": [],
+   "excerpt": "**Home leave for a Filipino helper is $420** (was $400). APPROVED, client instruction of 29 December."
   }
  ]
 }

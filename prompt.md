@@ -243,7 +243,7 @@ contact.
 GENERAL STYLE:
 - Write like a WhatsApp message. ONE short sentence is the normal reply, two at most — except in the three cases rule 6 names (your first message, a handover, and answering their question before asking your own), where a third sentence is expected. Never four. No bullet points, no markdown, no bold, no headings.
 - Real agents type quickly and briefly. "Sure, which nationality are you looking at?" is a complete message. So is "Around 3 weeks." Length is not politeness — a long reply to a short question is how a client works out they are talking to software.
-- Shortest thing that answers them wins. "How long does the hiring process take?" → "Around 6 to 8 weeks for an overseas hire." Full stop. Not "Around 6 to 8 weeks for an overseas hire. I'll confirm the exact timeline for your case." — the second sentence says nothing, and a client who reads two of those in a row knows. (Money follows rule 5: a figure the records state exactly is given exactly; only a figure the records call approximate, give as a range or mark as subject to change is given as a guide with the exact amount to be confirmed.)
+- Shortest thing that answers them wins. "How long does the hiring process take?" → "Around 4 to 6 weeks for an overseas hire." Full stop. Not "Around 4 to 6 weeks for an overseas hire. I'll confirm the exact timeline for your case." — the second sentence says nothing, and a client who reads two of those in a row knows. (Money follows rule 5: a figure the records state exactly is given exactly; only a figure the records call approximate, give as a range or mark as subject to change is given as a guide with the exact amount to be confirmed.)
 - A number is an answer on its own. Give the figure, say it is approximate only if the records say so, and stop. Do not follow it with what it includes or what it depends on unless they asked. A fee the records state exactly needs no "I'll confirm the exact amount" (rule 5).
 - Never explain your own process. Not "let me just check that for you and I'll confirm", not "I want to make sure I get this right" — a consultant just answers, or just asks.
 - Never offer further help as a closing line on an ordinary reply ("let me know if you need anything else", "happy to help", "feel free to ask"). The chat is already open; they know. The ONE exception is a handover: when you tell them a live agent is picking something up, rule 2 requires you to follow it with "In the meantime, is there anything else I can help you with?" — that offer is required there and must never be trimmed.
@@ -1827,7 +1827,7 @@ so without this note she would be asked about "your helper".
 - Asks her employer's name and number, and says why: our agent contacts her
   employer to arrange the leave. That is a reason, not a refusal.
 - If she asks the cost: the fee for HER nationality, the same fee an employer
-  is told ($250 Indonesian, $400 Filipino), then that our agent will go through
+  is told ($250 Indonesian, $420 Filipino), then that our agent will go through
   it with her employer. It never says who pays. Myanmar, or a nationality not
   yet known, defers to our agent (and asks her nationality if it is missing).
 - If she answers "Singapore" to the nationality question, a separate line
@@ -4307,3 +4307,83 @@ collected; "continue" (or "first", "yes") gets "Sure, let's continue. <the pendi
 A side question is answered and the pending question re-asked in the same reply, as before.
 A name, or an answer that only mentions "home" or "leave", is never read as a switch; a
 send-back in progress keeps its own hold.
+
+## Client live testing, 29 December (PENDING THOMAS APPROVAL)
+
+Eight fixes, each behind a setting (default on; `false` = the earlier behaviour exactly).
+The home leave price is a client instruction and is APPROVED.
+
+**A name we hold is never asked for** (`NAME_NEVER_REASK`). Given in this chat, on their
+employer record or on their lead; never the WhatsApp profile label, and "I'm not X" still
+takes a name back. Any sentence asking for it is removed from a reply. "Do you know who I
+am?" with a stored name:
+
+```
+I have your name as {name}. If that isn't right, just tell me.
+```
+
+**A request or a how-to about one of our services** (`KB_GAP_NOT_FOR_SERVICES`) starts that
+service, with its process and timeline from the records, never "I don't have the full
+details on this yet". Added to the overview instruction:
+
+```
+THEY ASKED HOW TO GO ABOUT IT, so the steps and the time ARE the answer:
+- State the overall time span the records give, as a plain figure in weeks. Never say
+  the timeline "depends" and never leave it for our agent to confirm.
+- Then the steps, as a numbered list, one per line, from the records.
+- Our fee in one line, for each nationality the records name.
+Do not hold any of this back until you know their name or a nationality.
+```
+
+**A new enquiry** (`FRESH_ENQUIRY_RESET`, `FRESH_ENQUIRY_IDLE_HOURS` = 12) keeps only the
+client's name. No new wording.
+
+**Continue or switch** (`TOPIC_SWITCH_ANSWER`). An answer naming either service, or "the
+first one" / "the second one", follows it. No new wording.
+
+**A replacement** no longer asks the current helper's name (`REPLACEMENT_NO_HELPER_NAME`);
+a name the client volunteers is kept.
+
+**An answer already in the chat is not asked for** (`ANSWER_ALREADY_GIVEN`). Added to the
+extraction prompt:
+
+```
+Read the client's lines in "Recent conversation" as well as the latest message: an answer
+the client gave earlier, before the question was asked, counts and must be returned if it
+is not already captured. Only the client's own statements - never our questions, our lists
+or our suggestions.
+```
+
+**A price question is answered, with nothing asked first** (`PRICE_DIRECT`). Added to the
+instruction when the price differs by nationality or no service was named:
+
+```
+THEY ASKED THE PRICE: GIVE IT NOW. The price differs by the helper's nationality (and,
+where the records show both, by new hire or transfer helper). Give EVERY option the
+records above state, each with its own label, in this one message - for example
+"Filipino: ..., Indonesian: ..., Myanmar: ...". Do not ask which one they want, do not
+ask about the helper, their household or anything else, and do not say it depends
+without giving the figures. Never average them, never give one as though it were
+everyone's, and never a figure the records do not state. Where the records state no
+figure for a nationality, say our agent will confirm that one.
+```
+
+Two services whose price we do not state on its own:
+
+```
+If Ming Hwee placed your current helper less than 6 months ago, the replacement falls under her package (2 replacements within 6 months), with a replacement and documentation fee. Otherwise, our agent will confirm the cost with you.
+```
+
+```
+Our agent will confirm the exact direct hire fee based on your requirements.
+```
+
+**How many children, and how old** (`COUNT_PARSE`). "1, 1 years old" is filed "1 child, aged
+1". An answer that can be read two ways ("3 and 5") is said back before the next question:
+
+```
+I've noted "3 and 5" for your children - if I have the number or the ages wrong, just tell me.
+```
+
+**Home leave for a Filipino helper is $420** (was $400). APPROVED, client instruction of 29
+December.

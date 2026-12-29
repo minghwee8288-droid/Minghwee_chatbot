@@ -521,6 +521,7 @@ _RELEASING_HELPER = Gate(
 # a no files "Wants recommendations - no helper yet" and the preference
 # questions follow, closing with our team sharing suitable biodatas.
 TRANSFER_HELPER_IN_MIND = settings.transfer_helper_in_mind
+REPLACEMENT_NO_HELPER_NAME = settings.replacement_no_helper_name
 RECOMMENDATIONS_VALUE = "Wants recommendations - no helper yet"
 _HAS_HELPER_IN_MIND = Gate(
     "helper_in_mind",
@@ -1418,7 +1419,10 @@ SERVICE_FIELDS: dict[str, list[Field]] = {
             max_asks=2,
             group="who they are",
         ),
-        Field("helper_name", "helper's name", "May I know your current helper's name?", max_asks=2),
+        # 29 Dec 2026 (REPLACEMENT_NO_HELPER_NAME, the client's instruction): never
+        # asked (missing_fields), kept on the ticket when they volunteer it.
+        Field("helper_name", "helper's name", "May I know your current helper's name?", max_asks=2,
+              optional=REPLACEMENT_NO_HELPER_NAME),
         Field(
             "helper_tenure",
             "how long the current helper has been with them",
@@ -1682,7 +1686,7 @@ SERVICE_FIELDS: dict[str, list[Field]] = {
         # field the whole service turns on. Everything differs by nationality:
         # a Filipino helper needs her ORIGINAL passport, a ticket itinerary and
         # six embassy forms signed in wet ink, takes about 4 weeks and costs
-        # $400; an Indonesian helper needs copies and one form we provide,
+        # $420; an Indonesian helper needs copies and one form we provide,
         # takes about 2 weeks and costs $250. Without this the ticket does not
         # say which embassy, the retrieval filter is dropped (see
         # rag_retriever._nationality) so both routes compete, and the bot can
@@ -2386,7 +2390,7 @@ SERVICE_FIELDS[CANDIDATE_HIRING] += [
 # is not the same as true: it is the other two nationalities' price, quoted to
 # a client whose price we do not know.
 #
-# home_leave is here for the same reason: $400 (PH) and $250 (ID) were given,
+# home_leave is here for the same reason: $400 (PH, $420 since 2026-12-29) and $250 (ID) were given,
 # Myanmar was not.
 # 2026-09-24: the mapping now lives in cb_kb_rules (price_nationality), read
 # through kb_rules.fee_by_nationality(). Code default: passport_renewal and
@@ -2930,6 +2934,8 @@ def missing_fields(service_type: str | None, collected: dict[str, Any]) -> list[
         field
         for field in applicable_fields(service_type, collected)
         if not str(collected.get(field.key) or "").strip()
+        and not (REPLACEMENT_NO_HELPER_NAME and service_type == "replacement"
+                 and field.key == "helper_name")
     ]
 
 

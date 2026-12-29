@@ -14,6 +14,7 @@ from app.graph import guards
 from app.graph import language
 from app.services import lead as lead_service
 from app.graph.guards import answering_our_question, without_tag_before_possessive
+from app.graph import client_facts
 from app.graph import complaint_triage
 from app.graph.nodes.complaint_triage import complaint_triage_node
 from app.services import complaint_case
@@ -139,6 +140,22 @@ def route_after_intent(state: ConversationState) -> str:
     return "rag_retriever"
 
 
+def price_answered_directly(state: ConversationState) -> bool:
+    """Whether this turn is a price question to answer, not an enquiry to qualify."""
+    if not client_facts.PRICE_DIRECT:
+        return False
+    message = state.get("incoming_text") or ""
+    if answering_our_question(state.get("history_text") or "", message):
+        return False
+    intent = state.get("intent") or "other"
+    if intent in ENQUIRY_INTENTS or state.get("service_type") in ENQUIRY_INTENTS:
+        return True
+    # Labelled with the service instead ("how much is a transfer helper?"), and
+    # nothing is being collected yet: the price first, the questions after.
+    return (guards.asks_about_price(message) and intent in SERVICE_INTENTS
+            and not state.get("collected_service"))
+
+
 def _other_service_established(state: ConversationState) -> bool:
     """Whether a real service is already in hand when a money question arrives.
 
@@ -195,6 +212,12 @@ def route_after_rag(state: ConversationState) -> str:
     # name and nothing to reply to. See enquiry_overview_due.
     if enquiry_overview_due(state):
         return "info_collector"
+
+    # 29 Dec 2026 (PRICE_DIRECT): "just give the price". A price or salary
+    # question with no intake waiting on an answer is answered from the records
+    # - never qualified with a nationality or a care type first.
+    if price_answered_directly(state):
+        return "response_generator"
 
     # A money question asked ON TOP of a service we are already handling is a
     # QUESTION, not a second job to qualify. fee_enquiry and salary_enquiry are
@@ -624,6 +647,8 @@ _TURN_RESET: dict[str, Any] = {
     # Dec 2026: a reply the classifier settled (a correction, a name denial).
     "end_turn": False,
     "apology_prefix": False,
+    # 29 Dec 2026: set by run_turn when a new enquiry starts.
+    "fresh_enquiry": False,
 }
 
 
@@ -717,16 +742,30 @@ async def run_turn(thread_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             reset = stale_intake_reset(
                 dict(snapshot.values or {}), snapshot.created_at, human_since=human_since
             )
+            # 29 Dec 2026: a new enquiry starts clean, only the name kept.
+            values = dict(snapshot.values or {})
+            fresh = client_facts.fresh_enquiry_reset(values, payload, snapshot.created_at)
+            if not fresh and reset and client_facts.FRESH_ENQUIRY_RESET:
+                fresh = client_facts.fresh_patch(values, payload.get("incoming_text") or "")
+            if fresh:
+                logger.info("Conversation %s: a new enquiry - starting clean, only the name kept",
+                            payload.get("conversation_id"))
+                reset = fresh
+            elif reset and client_facts.NAME_NEVER_REASK:
+                reset = {**reset, "collected_info": {
+                    **reset["collected_info"],
+                    **client_facts.fresh_patch(values, "")["collected_info"]}}
         except Exception:  # noqa: BLE001 - a failed read must not cost the turn
             logger.exception("Could not read the checkpoint to check for a stale intake")
             reset = {}
-        if reset:
+        if reset and not reset.get("fresh_enquiry"):
             logger.info(
                 "Conversation %s: the pending question is over %gh old or from before a "
                 "human pause - dropping the collection and reading this message as a fresh one",
                 payload.get("conversation_id"),
                 settings.intake_stale_hours,
             )
+        if reset:
             state_input = {**state_input, **reset}
     if settings.call_context_enabled and payload.get("call_context"):
         answered = await _commitment_reply(payload)
@@ -833,6 +872,15 @@ async def run_turn(thread_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         result["reply"] = _anything_else.without_second_offer(
             result["reply"], payload.get("history_text") or ""
         )
+    # 29 Dec 2026: the client's name is never asked for when we hold it.
+    # Not where it is asked on purpose: the collector asks only when it holds
+    # none (a helper registering on her employer's phone), or "I'm not X".
+    if (client_facts.NAME_NEVER_REASK and result.get("reply") and not result.get("end_turn")
+            and (result.get("last_question") or {}).get("key") != "full_name"):
+        said = f"{payload.get('history_text') or ''}\nClient: {payload.get('incoming_text') or ''}"
+        result["reply"] = client_facts.without_name_question(
+            result["reply"], client_facts.held_name({**payload, "history_text": said, **{
+                k: result.get(k) for k in ("collected_info", "name_removed")}}))
     # Step 5 Batch F item 6: a reference in backticks is not a phone link.
     from app.graph import reference as _reference
     if _reference.REFERENCE_AS_CODE and result.get("reply"):

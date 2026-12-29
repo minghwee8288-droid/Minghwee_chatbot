@@ -191,3 +191,11 @@ if FIXED_FEE_STATED_PLAINLY:
     STYLE_BLOCK = STYLE_BLOCK.replace(_MONEY_EXCEPTION_OLD, _MONEY_EXCEPTION_NEW).replace(
         _FIGURE_LINE_OLD, _FIGURE_LINE_NEW
     )
+
+# 29 Dec 2026: the example quoted a span the agency replaced (4 to 6 weeks since
+# 19 Sep), and the model gave it to a client asking how to go about a hire.
+from app.config import settings as _settings  # noqa: E402
+
+if _settings.kb_gap_not_for_services:
+    STYLE_BLOCK = STYLE_BLOCK.replace(
+        "6 to 8 weeks for an overseas hire", "4 to 6 weeks for an overseas hire")
